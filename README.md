@@ -20,7 +20,7 @@ Windows 在管理员 PowerShell 中运行。
 & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing 'https://github.com/aidreamwin/deviceavg/releases/download/latest/install.ps1').RawContentStream.ToArray()))) -Role hub
 ```
 
-首次安装按回车使用默认的局域网 HTTP 监听 `0.0.0.0:8080`。本机可打开 `http://127.0.0.1:8080`，同一局域网的设备可使用终端打印的局域网地址。Windows 安装器会放行本地子网访问。跨公网访问请配置 HTTPS。
+首次安装按回车使用默认的局域网 HTTP 监听 `0.0.0.0:8080`。本机可打开 `http://127.0.0.1:8080`，同一局域网的设备可使用终端打印的局域网地址。跨公网访问请配置 HTTPS。
 
 安装成功后，终端会显示 Hub 的浏览器访问地址。首次安装时还会显示用于登录的 `admin_token`。
 
