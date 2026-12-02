@@ -30,7 +30,7 @@ func NewRouter(cfg config.Hub, database *store.Store, updater *updateclient.Clie
 	if err := engine.SetTrustedProxies(nil); err != nil {
 		return nil, err
 	}
-	engine.Use(middleware.SecurityHeaders, middleware.Recovery())
+	engine.Use(middleware.SecurityHeaders, middleware.Recovery(), middleware.RequireLocalHTTP)
 	engine.NoRoute(func(c *gin.Context) {
 		http.NotFound(c.Writer, c.Request)
 	})

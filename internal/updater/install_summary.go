@@ -10,11 +10,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"deviceavg/internal/config"
 	"deviceavg/internal/model"
+	"deviceavg/internal/transport"
 )
 
 const adminTokenPending = ".admin-token-pending"
@@ -60,6 +62,8 @@ func hubConsoleInstruction(hub config.Hub) (string, error) {
 		return "Check the Hub service log for its assigned browser address.", nil
 	}
 	port = strconv.Itoa(portNumber)
+	ipv4Only := host == "0.0.0.0"
+	wildcard := ipv4Only || host == "" || host == "::"
 	switch host {
 	case "", "0.0.0.0":
 		host = "127.0.0.1"
@@ -75,7 +79,31 @@ func hubConsoleInstruction(hub config.Hub) (string, error) {
 		}
 	}
 	address := url.URL{Scheme: scheme, Host: net.JoinHostPort(host, port)}
-	return "Open the Hub console at " + address.String(), nil
+	instruction := "Open the Hub console at " + address.String()
+	if scheme == "http" && wildcard {
+		for _, address := range lanAddresses(ipv4Only) {
+			lan := url.URL{Scheme: scheme, Host: net.JoinHostPort(address, port)}
+			instruction += "\nOpen from a LAN device at " + lan.String()
+		}
+	}
+	return instruction, nil
+}
+
+func lanAddresses(ipv4Only bool) []string {
+	interfaces, _ := net.InterfaceAddrs()
+	addresses := make([]string, 0, len(interfaces))
+	for _, address := range interfaces {
+		ip, _, err := net.ParseCIDR(address.String())
+		if err != nil || ip.IsLoopback() || !transport.LocalAddress(ip.String()) {
+			continue
+		}
+		if ip.To4() == nil && (ipv4Only || ip.IsLinkLocalUnicast()) {
+			continue
+		}
+		addresses = append(addresses, ip.String())
+	}
+	slices.Sort(addresses)
+	return slices.Compact(addresses)
 }
 
 func certificateHost(path, listenerHost string) string {

@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('hub', 'runner')]
     [string]$Role,
-    [string]$Listen = '127.0.0.1:8080',
+    [string]$Listen = '0.0.0.0:8080',
     [string]$TlsCert,
     [string]$TlsKey,
     [switch]$SecureCookie,
@@ -19,6 +19,34 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this installer from an elevated PowerShell.'
+}
+
+function Enable-HubLanAccess([string]$HubDirectory) {
+    $config = Get-Content -LiteralPath (Join-Path $HubDirectory 'config.json') -Raw | ConvertFrom-Json
+    if ($config.listen -notmatch '^(.*):([0-9]+)$') { return }
+    $address = $Matches[1].Trim('[', ']')
+    $port = [int]$Matches[2]
+    $ip = $null
+    if ($port -eq 0 -or $address -eq 'localhost' -or
+        ([Net.IPAddress]::TryParse($address, [ref]$ip) -and [Net.IPAddress]::IsLoopback($ip))) {
+        return
+    }
+    $rule = @{
+        Name = 'DeviceAVG-Hub-LAN'
+        Direction = 'Inbound'
+        Action = 'Allow'
+        Enabled = 'True'
+        Profile = 'Any'
+        Protocol = 'TCP'
+        Program = (Join-Path $HubDirectory 'deviceavg-hub.exe')
+        LocalPort = $port
+        RemoteAddress = 'LocalSubnet'
+    }
+    if (Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue) {
+        Set-NetFirewallRule @rule | Out-Null
+    } else {
+        New-NetFirewallRule @rule -DisplayName 'DeviceAVG Hub (LAN)' | Out-Null
+    }
 }
 
 $repository = '@DEVICEAVG_REPOSITORY@'
@@ -58,11 +86,12 @@ try {
 
     $programFiles = $env:ProgramW6432
     if (-not $programFiles) { $programFiles = [Environment]::GetFolderPath('ProgramFiles') }
-    $configured = Test-Path -LiteralPath (Join-Path $programFiles "DeviceAVG\$Role\config.json") -PathType Leaf
+    $componentDirectory = Join-Path $programFiles "DeviceAVG\$Role"
+    $configured = Test-Path -LiteralPath (Join-Path $componentDirectory 'config.json') -PathType Leaf
     if (-not $configured) {
         if ($Role -eq 'hub') {
             if (-not $PSBoundParameters.ContainsKey('Listen') -and -not $TlsCert -and -not $TlsKey -and -not $SecureCookie) {
-                $useHttps = Read-Host '配置供其他主机连接的 HTTPS？[y/N]'
+                $useHttps = Read-Host '启用 HTTPS？[y/N]'
                 if (([string]$useHttps).Trim() -in 'y', 'yes') {
                     $Listen = Read-Host '监听地址 [0.0.0.0:8443]'
                     if (-not $Listen) { $Listen = '0.0.0.0:8443' }
@@ -111,6 +140,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "DeviceAVG installation failed with exit code $LASTEXITCODE."
     }
+    if ($Role -eq 'hub') { Enable-HubLanAccess $componentDirectory }
 } finally {
     Remove-Item -LiteralPath $binary, $key, $ticketFile -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $stage -ErrorAction SilentlyContinue

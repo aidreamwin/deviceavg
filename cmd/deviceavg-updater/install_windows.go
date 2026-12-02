@@ -6,6 +6,7 @@ import (
 	"flag"
 	"os"
 
+	"deviceavg/internal/config"
 	"deviceavg/internal/updater"
 )
 
@@ -19,7 +20,7 @@ func install(ctx context.Context, args []string) error {
 	flags.StringVar(&input.PublicKey, "public-key", "", "trusted Ed25519 public key")
 	flags.StringVar(&input.Tag, "tag", "", "version pinned by the installation script")
 	if input.Role == "hub" {
-		flags.StringVar(&input.Hub.Listen, "listen", "127.0.0.1:8080", "Hub listen address")
+		flags.StringVar(&input.Hub.Listen, "listen", config.DefaultHubListen, "Hub listen address")
 		flags.StringVar(&input.Hub.TLSCert, "tls-cert", "", "PEM certificate")
 		flags.StringVar(&input.Hub.TLSKey, "tls-key", "", "PEM private key")
 		flags.BoolVar(&input.Hub.SecureCookie, "secure-cookie", false, "HTTPS behind a reverse proxy")

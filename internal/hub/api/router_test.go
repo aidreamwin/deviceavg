@@ -50,6 +50,7 @@ func TestRouterContract(t *testing.T) {
 			}
 		}
 		r := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(data))
+		r.RemoteAddr = "192.168.1.25:40000"
 		if body != nil {
 			r.Header.Set("Content-Type", "application/json")
 		}
@@ -65,6 +66,13 @@ func TestRouterContract(t *testing.T) {
 		t.Fatal("console assets lost content or response headers")
 	}
 	call(request(http.MethodHead, "/app.js", "", nil), http.StatusOK)
+	publicHTTP := request(http.MethodGet, "/healthz", "", nil)
+	publicHTTP.RemoteAddr = "203.0.113.1:40000"
+	publicHTTP.Header.Set("X-Forwarded-For", "192.168.1.25")
+	call(publicHTTP, http.StatusForbidden)
+	publicHTTPS := request(http.MethodGet, "https://hub.example.test/healthz", "", nil)
+	publicHTTPS.RemoteAddr = publicHTTP.RemoteAddr
+	call(publicHTTPS, http.StatusOK)
 	method := call(request(http.MethodPost, "/healthz", "", nil), http.StatusMethodNotAllowed)
 	if allow := method.Header().Get("Allow"); !strings.Contains(allow, "GET") || !strings.Contains(allow, "HEAD") {
 		t.Fatalf("unexpected Allow header %q", allow)

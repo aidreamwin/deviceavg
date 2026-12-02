@@ -17,7 +17,7 @@
 
 ## 生成 Runner 安装命令
 
-向 `POST /api/v1/enrollments/install` 发送 JSON `{"hub_url":"https://hub.example.com:8443"}`。响应状态为 `201 Created`，字段包括 `token`、以 Unix 毫秒表示的 `expires_at`，以及两个可直接执行的字符串 `commands.linux` 和 `commands.windows`。两条命令共用一个一次性令牌。跨主机接入使用 HTTPS。
+向 `POST /api/v1/enrollments/install` 发送 JSON `{"hub_url":"http://192.168.1.20:8080"}`。响应状态为 `201 Created`，字段包括 `token`、以 Unix 毫秒表示的 `expires_at`，以及两个可直接执行的字符串 `commands.linux` 和 `commands.windows`。两条命令共用一个一次性令牌。局域网可用 HTTP 和 Hub 的局域网 IP 地址，公网使用 HTTPS。
 
 ## 提交测试任务
 

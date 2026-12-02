@@ -439,8 +439,8 @@ function readEnrollmentOrigin() {
   const url = new URL($("runner-hub-url").value.trim());
   const loopback = url.hostname === "localhost" || url.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(url.hostname);
   if (url.username || url.password || url.pathname !== "/" || url.search || url.hash ||
-      (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))) {
-    throw new Error("请输入 Hub 的访问地址，跨主机接入使用 HTTPS。");
+      (url.protocol !== "https:" && url.protocol !== "http:")) {
+    throw new Error("请输入 Hub 的 HTTP 或 HTTPS 访问地址。");
   }
   return { origin: url.origin, loopback };
 }
@@ -456,7 +456,7 @@ function renderInstall() {
   let loopback = false;
   try { loopback = readEnrollmentOrigin().loopback; } catch {}
   $("runner-address-hint").hidden = !loopback;
-  $("runner-address-hint").textContent = loopback ? "本机地址只适用于与 Hub 同机部署。跨主机请选择设备可访问的 HTTPS 地址。" : "";
+  $("runner-address-hint").textContent = loopback ? "跨设备接入时，请使用 Hub 的局域网 IP 地址或 HTTPS 地址。" : "";
   $("copy-install").disabled = pending;
   $("copy-ticket").disabled = pending;
   if (pending) installStatus("正在生成安装命令…");
@@ -474,7 +474,7 @@ async function prepareInstall() {
     ({ origin } = readEnrollmentOrigin());
   } catch {
     renderInstall();
-    installStatus("请输入 Hub 的访问地址，跨主机接入使用 HTTPS。", true);
+    installStatus("请输入 Hub 的 HTTP 或 HTTPS 访问地址。", true);
     return;
   }
   enrollment.pending = true;
@@ -490,6 +490,7 @@ async function prepareInstall() {
     enrollment.pending = false;
     renderInstall();
     if (error.status === 401) report(error);
+    else if (error.status === 400) installStatus("请输入 Hub 的局域网 IP 地址或 HTTPS 地址。", true);
     else installStatus("安装命令生成失败，请重试。", true);
   }
 }

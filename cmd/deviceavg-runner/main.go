@@ -39,7 +39,7 @@ func run(ctx context.Context, args []string) error {
 	var ticketFile string
 	if args[0] == "init" {
 		host, _ := os.Hostname()
-		flags.StringVar(&c.HubURL, "hub-url", "http://127.0.0.1:8080", "Hub origin, with HTTPS for remote connections")
+		flags.StringVar(&c.HubURL, "hub-url", "http://127.0.0.1:8080", "Hub origin, with HTTPS outside the local network")
 		flags.StringVar(&c.Name, "name", host, "device display name")
 		flags.StringVar(&c.Pool, "pool", "", "compatibility group for pooled tasks")
 		flags.StringVar(&c.DeviceModel, "device-model", "", "override the detected device model")

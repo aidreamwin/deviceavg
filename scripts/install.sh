@@ -162,7 +162,7 @@ prepare_binary updater
 if [[ ! -f "$config_dir/config.json" ]]; then
   if [[ "$role" == hub ]]; then
     if [[ -z "$listen" && -z "$tls_cert" && -z "$tls_key" && "$secure_cookie" == false ]] && ( : </dev/tty ) 2>/dev/null; then
-      IFS= read -rp '配置供其他主机连接的 HTTPS？[y/N] ' use_https </dev/tty || use_https=
+      IFS= read -rp '启用 HTTPS？[y/N] ' use_https </dev/tty || use_https=
       case "${use_https,,}" in
         y|yes)
           IFS= read -rp '监听地址 [0.0.0.0:8443]：' listen </dev/tty || listen=
@@ -173,7 +173,7 @@ if [[ ! -f "$config_dir/config.json" ]]; then
           ;;
       esac
     fi
-    listen=${listen:-127.0.0.1:8080}
+    listen=${listen:-0.0.0.0:8080}
     if [[ -n "$tls_cert" || -n "$tls_key" ]]; then
       [[ -f "$tls_cert" && -f "$tls_key" ]] || die "--tls-cert and --tls-key must both be readable files."
     fi

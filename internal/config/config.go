@@ -12,6 +12,8 @@ import (
 	"deviceavg/internal/transport"
 )
 
+const DefaultHubListen = "0.0.0.0:8080"
+
 type Hub struct {
 	Listen       string `json:"listen"`
 	DataDir      string `json:"data_dir"`
@@ -30,8 +32,8 @@ func (c Hub) Validate() error {
 	if (c.TLSCert == "") != (c.TLSKey == "") {
 		return errors.New("both tls_cert and tls_key are required")
 	}
-	if c.TLSCert == "" && !transport.Loopback(host) {
-		return errors.New("non-loopback listen requires TLS")
+	if c.TLSCert == "" && host != "" && !net.ParseIP(host).IsUnspecified() && !transport.LocalAddress(host) {
+		return errors.New("listen requires TLS outside the local network")
 	}
 	if c.DataDir == "" || !model.ValidHash(c.AdminToken) {
 		return errors.New("data_dir and a random 64-digit hex admin_token are required")

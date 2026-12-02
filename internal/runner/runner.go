@@ -120,6 +120,11 @@ func Serve(ctx context.Context, cfg config.Runner) error {
 
 func open(cfg config.Runner) (*agent, error) {
 	client := transport.NewClient()
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	client.Transport = tr
+	if strings.HasPrefix(strings.ToLower(cfg.HubURL), "http://") {
+		tr.Proxy = nil
+	}
 	if cfg.CAFile != "" {
 		roots, err := x509.SystemCertPool()
 		if err != nil {
@@ -132,9 +137,7 @@ func open(cfg config.Runner) (*agent, error) {
 		if !roots.AppendCertsFromPEM(pem) {
 			return nil, errors.New("ca_file does not contain a PEM certificate")
 		}
-		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-		client.Transport = tr
 	}
 	actions, commands, err := catalog(cfg.Commands)
 	if err != nil {

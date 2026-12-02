@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -103,14 +103,22 @@ func HubURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" ||
 		(u.Path != "" && u.Path != "/") {
-		return "", errors.New("hub_url must be an HTTPS origin")
+		return "", errors.New("hub_url must be an HTTP or HTTPS origin")
 	}
-	if u.Scheme != "https" && (u.Scheme != "http" || !Loopback(u.Hostname())) {
-		return "", errors.New("hub_url requires HTTPS outside loopback")
+	if u.Scheme != "https" && (u.Scheme != "http" || !LocalAddress(u.Hostname())) {
+		return "", errors.New("hub_url requires HTTPS outside the local network")
 	}
 	return strings.TrimSuffix(u.String(), "/"), nil
 }
 
-func Loopback(host string) bool {
-	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+func LocalAddress(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }

@@ -39,7 +39,7 @@ func run(ctx context.Context, args []string) error {
 	path := flags.String("config", ".local/hub.json", "path to Hub configuration")
 	var c config.Hub
 	if args[0] == "init" {
-		flags.StringVar(&c.Listen, "listen", "127.0.0.1:8080", "address to listen on")
+		flags.StringVar(&c.Listen, "listen", config.DefaultHubListen, "address to listen on")
 		flags.StringVar(&c.DataDir, "data-dir", "", "directory for the Hub database")
 		flags.StringVar(&c.TLSCert, "tls-cert", "", "PEM certificate")
 		flags.StringVar(&c.TLSKey, "tls-key", "", "PEM private key")

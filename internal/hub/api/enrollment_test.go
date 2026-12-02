@@ -28,18 +28,22 @@ func TestRunnerInstallUsesOneEnrollmentTicket(t *testing.T) {
 	call := func(token, hubURL string) *httptest.ResponseRecorder {
 		data, _ := json.Marshal(map[string]string{"hub_url": hubURL})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/enrollments/install", strings.NewReader(string(data)))
+		req.RemoteAddr = "192.168.1.25:40000"
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		return w
 	}
-	const origin = "https://[2001:db8::1]:8443"
+	const origin = "http://192.168.1.20:8080"
 	if w := call("", origin); w.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated request returned %d", w.Code)
 	}
 	if w := call(admin, "http://hub.example.org"); w.Code != http.StatusBadRequest {
 		t.Fatalf("insecure remote address returned %d", w.Code)
+	}
+	if w := call(admin, "https://[2001:db8::1]:8443"); w.Code != http.StatusCreated {
+		t.Fatalf("HTTPS address returned %d", w.Code)
 	}
 	w := call(admin, origin+"/")
 	if w.Code != http.StatusCreated || w.Header().Get("Cache-Control") != "no-store" {
