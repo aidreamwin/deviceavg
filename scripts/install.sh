@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage:
+  install.sh hub --repo OWNER/REPO --public-key FILE [--listen ADDRESS] [--tls-cert FILE --tls-key FILE] [--secure-cookie]
+  install.sh runner --repo OWNER/REPO --public-key FILE --hub-url URL [--name NAME] [--pool NAME] [--device-model NAME] [--ca-file FILE] [--enrollment-token-file FILE]
+EOF
+}
+
+role=${1:-}
+if [[ "$role" == --help || "$role" == -h ]]; then usage; exit 0; fi
+if [[ "$role" != hub && "$role" != runner ]]; then usage >&2; exit 2; fi
+shift
+repo= public_key= tls_cert= tls_key= hub_url= pool= device_model= ca_file= ticket_file=
+name=$(hostname)
+listen=127.0.0.1:8080
+secure_cookie=false
+while (($#)); do
+  case "$1" in
+    --secure-cookie) secure_cookie=true; shift; continue ;;
+    --help|-h) usage; exit 0 ;;
+  esac
+  (($# >= 2)) || die "Missing value for $1"
+  case "$1" in
+    --repo) repo=$2 ;;
+    --public-key) public_key=$2 ;;
+    --listen) listen=$2 ;;
+    --tls-cert) tls_cert=$2 ;;
+    --tls-key) tls_key=$2 ;;
+    --hub-url) hub_url=$2 ;;
+    --name) name=$2 ;;
+    --pool) pool=$2 ;;
+    --device-model) device_model=$2 ;;
+    --ca-file) ca_file=$2 ;;
+    --enrollment-token-file) ticket_file=$2 ;;
+    *) die "Unknown option $1" ;;
+  esac
+  shift 2
+done
+
+[[ $(uname -s) == Linux && -d /run/systemd/system ]] || die "This installer requires Linux with systemd."
+((EUID == 0)) || die "Run the installer with sudo."
+for tool in curl openssl sha256sum systemctl install getent useradd cmp; do
+  command -v "$tool" >/dev/null || die "Missing dependency: $tool"
+done
+[[ "$repo" =~ ^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$ && "$repo" != ./* && "$repo" != ../* && "$repo" != */. && "$repo" != */.. ]] ||
+  die "Provide a GitHub repository as OWNER/REPO."
+[[ -f "$public_key" ]] || die "Provide a trusted Ed25519 PEM with --public-key."
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) die "This architecture has no release package." ;;
+esac
+if [[ -n "$tls_cert" || -n "$tls_key" ]]; then
+  [[ -f "$tls_cert" && -f "$tls_key" ]] || die "--tls-cert and --tls-key must both be readable files."
+fi
+if [[ -n "$ca_file" ]]; then [[ -f "$ca_file" ]] || die "Cannot read the Hub CA file."; fi
+
+service=deviceavg-$role
+updater_service=deviceavg-updater@$role
+config_dir=/etc/deviceavg/$role
+bin_dir=/opt/deviceavg/$role
+data_dir=/var/lib/$service
+update_dir=/var/lib/deviceavg-updater-$role
+socket=/run/deviceavg-updater-$role/control.sock
+if [[ -f "$config_dir/updater.json" ]]; then
+  pinned_repo=$(awk -F'"' '$2 == "repo" {print $4}' "$config_dir/updater.json")
+  [[ "${repo,,}" == "${pinned_repo,,}" ]] || die "The installed updater is pinned to $pinned_repo."
+  cmp -s "$public_key" "$config_dir/release-public.pem" || die "The installed updater uses a different public key."
+fi
+
+umask 077
+stage=$(mktemp -d)
+trap 'rm -f -- "$stage"/manifest.txt "$stage"/manifest.sig "$stage"/deviceavg-* "$stage"/ticket; rmdir -- "$stage"' EXIT
+origin=https://github.com/$repo/releases
+fetch() { curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --retry 2 --connect-timeout 10 --max-time 150 --output "$2" "$1"; }
+
+fetch "$origin/latest/download/manifest.txt" "$stage/manifest.txt"
+read -r field manifest_repo <"$stage/manifest.txt"
+[[ "$field" == repository && "${manifest_repo,,}" == "${repo,,}" ]] || die "The release belongs to a different repository."
+read -r field tag < <(sed -n '2p' "$stage/manifest.txt")
+[[ "$field" == tag && "$tag" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]] ||
+  die "The release manifest has an invalid version."
+fetch "$origin/download/$tag/manifest.sig" "$stage/manifest.sig"
+openssl pkeyutl -verify -pubin -inkey "$public_key" -rawin \
+  -in "$stage/manifest.txt" -sigfile "$stage/manifest.sig" >/dev/null ||
+  die "Release signature verification failed."
+
+prepare_binary() {
+  local component=$1 asset digest
+  asset=deviceavg-$component-linux-$arch
+  digest=$(awk -v asset="$asset" '$2 == asset {print $1}' "$stage/manifest.txt")
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "Missing checksum for $asset."
+  fetch "$origin/download/$tag/$asset" "$stage/deviceavg-$component"
+  (cd "$stage"; printf '%s  %s\n' "$digest" "deviceavg-$component" | sha256sum --check --status) ||
+    die "Checksum verification failed for $asset."
+  chmod 0755 "$stage/deviceavg-$component"
+  [[ $("$stage/deviceavg-$component" --version) == "$tag" ]] || die "Unexpected version for $asset."
+}
+
+prepare_binary "$role"
+prepare_binary updater
+if [[ "$role" == runner && ! -f "$config_dir/config.json" ]]; then
+  [[ -n "$hub_url" ]] || die "Provide the Hub address with --hub-url."
+  if [[ -n "$ticket_file" ]]; then
+    install -m 0600 "$ticket_file" "$stage/ticket"
+  else
+    printf 'Runner enrollment token: ' >/dev/tty
+    IFS= read -rs token </dev/tty || die "Provide a token or --enrollment-token-file."
+    printf '\n' >/dev/tty
+    printf '%s\n' "$token" >"$stage/ticket"
+    unset token
+  fi
+fi
+
+if ! getent passwd "$service" >/dev/null; then
+  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$service"
+fi
+install -d -m 0755 -o root -g root /etc/deviceavg /opt/deviceavg "$bin_dir"
+install -d -m 0750 -o root -g "$service" "$config_dir"
+if [[ ! -f "$config_dir/config.json" ]]; then
+  args=(init --config "$config_dir/config.json" --data-dir "$data_dir" --update-socket "$socket")
+  if [[ "$role" == hub ]]; then
+    args+=(--listen "$listen")
+    if [[ -n "$tls_cert" ]]; then
+      install -m 0640 -o root -g "$service" "$tls_cert" "$config_dir/tls.crt"
+      install -m 0640 -o root -g "$service" "$tls_key" "$config_dir/tls.key"
+      args+=(--tls-cert "$config_dir/tls.crt" --tls-key "$config_dir/tls.key")
+    fi
+    if "$secure_cookie"; then args+=(--secure-cookie); fi
+  else
+    args+=(--hub-url "$hub_url" --name "$name" --pool "$pool" --device-model "$device_model" --enrollment-token-file "$stage/ticket")
+    if [[ -n "$ca_file" ]]; then
+      install -m 0640 -o root -g "$service" "$ca_file" "$config_dir/hub-ca.pem"
+      args+=(--ca-file "$config_dir/hub-ca.pem")
+    fi
+  fi
+  "$stage/$service" "${args[@]}"
+fi
+chown "root:$service" "$config_dir/config.json"
+chmod 0640 "$config_dir/config.json"
+
+for component in "$role" updater; do
+  binary=$bin_dir/deviceavg-$component
+  if [[ ! -e "$binary" ]]; then
+    install -m 0755 -o root -g root "$stage/deviceavg-$component" "$binary.new"
+    mv -fT "$binary.new" "$binary"
+  fi
+done
+
+if [[ ! -f "$config_dir/updater.json" ]]; then
+  installed=$("$bin_dir/$service" --version)
+  [[ "$installed" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]] ||
+    die "The installed component must have a release version."
+  install -m 0644 -o root -g root "$public_key" "$config_dir/release-public.pem"
+  cat >"$config_dir/updater.json.new" <<EOF
+{
+  "role": "$role",
+  "repo": "$repo",
+  "public_key": "$config_dir/release-public.pem",
+  "socket": "$socket",
+  "data_dir": "$update_dir",
+  "binary": "$bin_dir/$service",
+  "initial_version": "$installed"
+}
+EOF
+  mv -fT "$config_dir/updater.json.new" "$config_dir/updater.json"
+fi
+
+cat >/etc/systemd/system/"$service".service <<EOF
+[Unit]
+Description=DeviceAVG $role
+Wants=network-online.target $updater_service.service
+After=network-online.target $updater_service.service
+
+[Service]
+Type=notify
+User=$service
+Group=$service
+ExecStart=$bin_dir/$service serve --config $config_dir/config.json
+StateDirectory=$service
+StateDirectoryMode=0700
+WorkingDirectory=$data_dir
+UMask=0077
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=25
+TimeoutStopSec=15
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
+EOF
+cat >/etc/systemd/system/deviceavg-updater@.service <<'EOF'
+[Unit]
+Description=DeviceAVG updater for %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=deviceavg-%i
+ExecStart=/opt/deviceavg/%i/deviceavg-updater serve --config /etc/deviceavg/%i/updater.json
+StateDirectory=deviceavg-updater-%i
+StateDirectoryMode=0700
+RuntimeDirectory=deviceavg-updater-%i
+RuntimeDirectoryMode=0750
+UMask=0077
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=55
+ProtectSystem=strict
+ReadWritePaths=/opt/deviceavg/%i
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+chmod 0644 /etc/systemd/system/"$service".service /etc/systemd/system/deviceavg-updater@.service
+systemctl daemon-reload
+systemctl enable --now "$updater_service.service" "$service.service"
+if [[ "$role" == hub ]]; then
+  printf 'Hub and updater started. Administrator token is stored in %s/config.json.\n' "$config_dir"
+else
+  printf 'Runner and updater started. Check enrollment in the Hub console or with journalctl -u %s.\n' "$service"
+fi

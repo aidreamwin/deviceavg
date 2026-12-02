@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>DeviceAVG · 设备控制台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main id="login" class="login" hidden>
+    <form id="login-form" class="login-card">
+      <div class="brand"><span class="brand-icon" aria-hidden="true"></span>DeviceAVG</div>
+      <h1>设备控制台</h1>
+      <p>输入 Hub 管理员令牌登录。</p>
+      <label for="admin-token">管理员令牌</label>
+      <input id="admin-token" type="password" required autocomplete="current-password" spellcheck="false">
+      <button type="submit" class="primary">登录控制台</button>
+      <p id="login-error" class="error" role="alert" hidden></p>
+    </form>
+  </main>
+
+  <div id="console" class="layout" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-icon" aria-hidden="true"></span>DeviceAVG</div>
+      <nav aria-label="控制台">
+        <button data-page="devices" aria-current="page"><i class="icon grid" aria-hidden="true"></i>设备总览</button>
+        <button data-page="jobs"><i class="icon list" aria-hidden="true"></i>任务记录</button>
+        <button data-page="updates"><i class="icon arrow" aria-hidden="true"></i>版本更新</button>
+      </nav>
+      <div class="sidebar-footer">
+        <span id="connection" class="connection"><i class="dot"></i>正在连接 Hub</span>
+        <button id="logout" class="logout">退出登录</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar"><span>设备控制台</span><span id="hub-version" class="version"></span></header>
+      <div class="content">
+        <p id="notice" class="notice" role="status" hidden></p>
+        <section id="devices" aria-labelledby="devices-title">
+          <div class="page-heading">
+            <div><h1 id="devices-title">设备总览</h1><p>监控资源利用率、运行状态与测试设备组。</p></div>
+            <button id="enroll" class="primary"><span aria-hidden="true">＋</span> 接入 Runner</button>
+          </div>
+          <div class="summary" aria-label="设备统计">
+            <div class="stat"><span>设备总数</span><strong id="count-total">—</strong></div>
+            <div class="stat"><span><i class="dot good"></i>在线设备</span><strong id="count-online">—</strong></div>
+            <div class="stat"><span><i class="dot amber"></i>执行中</span><strong id="count-busy">—</strong></div>
+            <div class="stat"><span><i class="dot blue"></i>测试设备组</span><strong id="count-pools">—</strong></div>
+          </div>
+          <div class="panel">
+            <div class="panel-heading">
+              <h2>Runner 列表</h2>
+              <input type="search" id="search" aria-label="搜索设备" placeholder="搜索设备、型号或组">
+            </div>
+            <div class="scroll-table">
+              <table>
+                <thead><tr><th>设备</th><th>状态</th><th>CPU</th><th>内存</th><th>NPU</th><th>设备组</th></tr></thead>
+                <tbody id="runner-rows"></tbody>
+              </table>
+            </div>
+            <p id="no-runners" class="empty">等待 Runner 接入。</p>
+          </div>
+
+          <div id="device-detail" class="details" hidden>
+            <div class="panel telemetry">
+              <div class="panel-heading"><div><h2 id="device-name"></h2><p id="device-platform" class="muted"></p></div></div>
+              <div id="resource-cards" class="resources"></div>
+              <div class="chart-heading"><h3>利用率趋势</h3><span id="chart-period" class="muted"></span></div>
+              <div id="chart-space" class="chart-space"><canvas id="chart" aria-label="资源利用率历史曲线" role="img"></canvas><p id="chart-empty" class="empty">等待指标采样。</p></div>
+              <div id="chart-legend" class="legend"></div>
+            </div>
+            <div class="panel test-panel">
+              <div class="panel-heading"><div><h2>任务测试</h2><p class="muted">参考设备的可用测试</p></div></div>
+              <form id="test-form" class="form-stack">
+                <label for="action">测试命令</label><select id="action" required></select>
+                <label for="mode">调度方式</label>
+                <select id="mode"><option value="pool">同规格自动分配</option><option value="direct">指定当前设备</option></select>
+                <p id="pool-info" class="muted"></p>
+                <button class="primary" type="submit">运行测试</button>
+              </form>
+              <div id="test-result" class="test-result" hidden>
+                <div class="result-heading"><h3>最近提交</h3><span id="test-status"></span></div>
+                <p id="test-assignment" class="muted"></p>
+                <pre id="test-output" hidden></pre>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="jobs" aria-labelledby="jobs-title" hidden>
+          <div class="page-heading"><div><h1 id="jobs-title">任务记录</h1><p>查看排队、实际执行设备和任务输出。</p></div></div>
+          <div class="panel">
+            <div class="panel-heading">
+              <h2>任务队列</h2>
+              <select id="job-filter" aria-label="筛选任务状态">
+                <option value="">全部状态</option><option value="queued">排队中</option><option value="running">执行中</option>
+                <option value="succeeded">成功</option><option value="failed">失败</option>
+              </select>
+            </div>
+            <div class="scroll-table">
+              <table><thead><tr><th>任务</th><th>调度</th><th>执行设备</th><th>状态</th><th>提交时间</th></tr></thead><tbody id="job-rows"></tbody></table>
+            </div>
+            <p id="no-jobs" class="empty">暂无任务。</p>
+            <div class="panel-footer" id="job-pagination" hidden><button id="more-jobs" class="secondary">加载更早的任务</button></div>
+          </div>
+          <div id="job-detail" class="panel job-detail" hidden>
+            <div class="panel-heading"><div><h2 id="job-name"></h2><p id="job-meta" class="muted"></p></div><span id="job-status"></span></div>
+            <pre id="job-output"></pre>
+          </div>
+        </section>
+
+        <section id="updates" aria-labelledby="updates-title" hidden>
+          <div class="page-heading"><div><h1 id="updates-title">版本更新</h1><p>查看独立更新器发现的已签名版本和安装状态。</p></div></div>
+          <div class="panel">
+            <div class="panel-heading"><h2>Hub 与 Runner</h2></div>
+            <div class="scroll-table">
+              <table><thead><tr><th>组件</th><th>当前版本</th><th>可更新版本</th><th>更新状态</th><th>操作</th></tr></thead><tbody id="update-rows"></tbody></table>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="ticket-dialog" aria-labelledby="ticket-title">
+    <form method="dialog"><button class="close" aria-label="关闭">×</button></form>
+    <h2 id="ticket-title">接入 Runner</h2>
+    <p>运行 Runner 安装命令时输入此令牌。每台设备生成一个。</p>
+    <label for="ticket-token">一次性接入令牌</label>
+    <div class="copy-line"><input id="ticket-token" readonly spellcheck="false"><button id="copy-ticket" class="secondary">复制</button></div>
+    <p id="ticket-expiry" class="muted"></p>
+  </dialog>
+</body>
+</html>
