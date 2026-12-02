@@ -23,10 +23,13 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 $repository = '@DEVICEAVG_REPOSITORY@'
 $tag = '@DEVICEAVG_TAG@'
+$version = '@DEVICEAVG_VERSION@'
 $publicKey = '@DEVICEAVG_PUBLIC_KEY@'
 if ($repository -like '*@*') {
     throw 'Use the generated install.ps1 asset from a DeviceAVG GitHub Release.'
 }
+$suffix = ''
+if ($tag -eq 'latest') { $suffix = "-$version" }
 
 $machine = (Get-CimInstance -ClassName Win32_Processor -Property Architecture | Select-Object -First 1).Architecture
 switch ($machine) {
@@ -48,11 +51,10 @@ $key = Join-Path $stage 'release-public.pem'
 $ticketFile = Join-Path $stage 'enrollment-token'
 try {
     $origin = "https://github.com/$repository/releases/download/$tag"
-    Invoke-WebRequest -UseBasicParsing -Uri "$origin/deviceavg-updater-windows-$arch.exe" -OutFile $binary -TimeoutSec 180
+    Invoke-WebRequest -UseBasicParsing -Uri "$origin/deviceavg-updater-windows-$arch$suffix.exe" -OutFile $binary -TimeoutSec 180
     if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $digest) {
         throw 'The DeviceAVG installer failed checksum verification.'
     }
-    [IO.File]::WriteAllBytes($key, [Convert]::FromBase64String($publicKey))
 
     $programFiles = $env:ProgramW6432
     if (-not $programFiles) { $programFiles = [Environment]::GetFolderPath('ProgramFiles') }
@@ -88,7 +90,11 @@ try {
         }
     }
 
-    $installerArgs = @('install', $Role.ToLowerInvariant(), '--repo', $repository, '--tag', $tag, '--public-key', $key)
+    $installerArgs = @('install', $Role.ToLowerInvariant(), '--repo', $repository, '--tag', $version)
+    if ($publicKey) {
+        [IO.File]::WriteAllBytes($key, [Convert]::FromBase64String($publicKey))
+        $installerArgs += @('--public-key', $key)
+    }
     if ($Role -eq 'hub') {
         $installerArgs += @('--listen', $Listen)
         if ($TlsCert) { $installerArgs += @('--tls-cert', $TlsCert) }

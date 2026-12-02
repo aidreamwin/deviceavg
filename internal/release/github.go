@@ -19,7 +19,7 @@ type Source struct {
 }
 
 func GitHub(repo string, publicKey ed25519.PublicKey) (*Source, error) {
-	if !ValidRepo(repo) || len(publicKey) != ed25519.PublicKeySize {
+	if !ValidRepo(repo) || (len(publicKey) != 0 && len(publicKey) != ed25519.PublicKeySize) {
 		return nil, errors.New("invalid release repository or public key")
 	}
 	return &Source{repo: repo, key: publicKey, client: &http.Client{
@@ -38,11 +38,19 @@ func GitHub(repo string, publicKey ed25519.PublicKey) (*Source, error) {
 	}}, nil
 }
 
-func (s *Source) Load(ctx context.Context, tag string) (Manifest, error) {
-	if tag != "" && !ValidTag(tag) {
+// Load takes an exact version, MainTag for the current main build, or an empty
+// string for the latest stable release. Exact main builds share the rolling tag.
+func (s *Source) Load(ctx context.Context, version string) (Manifest, error) {
+	tag, index := version, "manifest.txt"
+	mainBuild := IsMainVersion(version)
+	switch {
+	case mainBuild:
+		tag, index = MainTag, "manifest-"+version+".txt"
+	case version == "", version == MainTag, ValidTag(version):
+	default:
 		return Manifest{}, errors.New("invalid version")
 	}
-	manifestBytes, err := s.fetchSmall(ctx, tag, "manifest.txt", 64*1024)
+	manifestBytes, err := s.fetchSmall(ctx, tag, index, 64*1024)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -50,23 +58,30 @@ func (s *Source) Load(ctx context.Context, tag string) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	if tag != "" && m.Tag != tag {
+	if (tag == "" && !ValidTag(m.Tag)) || (tag != "" && m.Tag != tag) || (mainBuild && m.Version != version) {
 		return Manifest{}, errors.New("release manifest version does not match request")
 	}
-	signature, err := s.fetchSmall(ctx, m.Tag, "manifest.sig", ed25519.SignatureSize)
-	if err != nil {
-		return Manifest{}, err
-	}
-	if !ed25519.Verify(s.key, manifestBytes, signature) {
-		return Manifest{}, errors.New("release manifest signature verification failed")
+	if len(s.key) != 0 {
+		name := "manifest.sig"
+		if m.Tag == MainTag {
+			name = "manifest-" + m.Version + ".sig"
+		}
+		signature, err := s.fetchSmall(ctx, m.Tag, name, ed25519.SignatureSize)
+		if err != nil {
+			return Manifest{}, err
+		}
+		if !ed25519.Verify(s.key, manifestBytes, signature) {
+			return Manifest{}, errors.New("release manifest signature verification failed")
+		}
 	}
 	return m, nil
 }
 
 func (s *Source) Download(ctx context.Context, manifest Manifest, name string, dst io.Writer) error {
+	name = manifest.binaryAsset(name)
 	digest := manifest.Assets[name]
-	if !ValidTag(manifest.Tag) || digest == "" {
-		return fmt.Errorf("signed release does not contain %s", name)
+	if (manifest.Tag != MainTag && !ValidTag(manifest.Tag)) || digest == "" {
+		return fmt.Errorf("release does not contain %s", name)
 	}
 	body, err := s.get(ctx, manifest.Tag, name)
 	if err != nil {
@@ -102,12 +117,7 @@ func (s *Source) fetchSmall(ctx context.Context, tag, name string, limit int64) 
 }
 
 func (s *Source) get(ctx context.Context, tag, name string) (io.ReadCloser, error) {
-	release := "latest/download/"
-	if tag != "" {
-		release = "download/" + tag + "/"
-	}
-	target := "https://github.com/" + s.repo + "/releases/" + release + name
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, DownloadBase(s.repo, tag)+name, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -115,9 +125,18 @@ func (s *Source) get(ctx context.Context, tag, name string) (io.ReadCloser, erro
 	if err != nil {
 		return nil, err
 	}
-	if res.StatusCode != 200 {
+	if res.StatusCode != http.StatusOK {
 		_ = res.Body.Close()
 		return nil, fmt.Errorf("fetch release asset %s: %s", name, res.Status)
 	}
 	return res.Body, nil
+}
+
+// DownloadBase uses GitHub's latest stable release when tag is empty.
+func DownloadBase(repo, tag string) string {
+	release := "latest/download/"
+	if tag != "" {
+		release = "download/" + tag + "/"
+	}
+	return "https://github.com/" + repo + "/releases/" + release
 }

@@ -11,7 +11,7 @@ import (
 
 func install(ctx context.Context, args []string) error {
 	if len(args) == 0 || (args[0] != "hub" && args[0] != "runner") {
-		return errors.New("usage: deviceavg-updater install hub|runner --repo OWNER/REPO --public-key PATH --tag vX.Y.Z")
+		return errors.New("usage: deviceavg-updater install hub|runner --repo OWNER/REPO --tag VERSION [--public-key PATH]")
 	}
 	input := updater.WindowsInstall{Role: args[0]}
 	flags := flag.NewFlagSet("deviceavg-updater install "+input.Role, flag.ContinueOnError)

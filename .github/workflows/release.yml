@@ -25,7 +25,7 @@ jobs:
       - run: go vet ./...
       - run: node --check internal/hub/web/app.js
       - if: runner.os == 'Linux'
-        run: bash -n scripts/install.sh && bash -n scripts/package.sh
+        run: bash -n scripts/install.sh && bash -n scripts/package.sh && bash -n scripts/publish.sh
       - if: runner.os == 'Windows'
         shell: powershell
         run: |
@@ -35,12 +35,14 @@ jobs:
           if ($errors.Count) { throw ($errors | Out-String) }
 
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     environment: release
     concurrency:
       group: deviceavg-release-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -48,32 +50,29 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Build and sign release packages
+      - name: Build and verify release packages
+        id: package
+        shell: bash
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
-          umask 077
-          key=$(mktemp "$RUNNER_TEMP/deviceavg-signing.XXXXXX")
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          version=$GITHUB_REF_NAME
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            version=main-$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT-${GITHUB_SHA:0:12}
+          fi
+          args=()
+          if [[ -n "$RELEASE_SIGNING_KEY" ]]; then
+            key=$(mktemp "$RUNNER_TEMP/deviceavg-signing.XXXXXX")
+            trap 'rm -f -- "$key"' EXIT
+            printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+            args+=("$key")
+          fi
           unset RELEASE_SIGNING_KEY
-          bash scripts/package.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$key"
+          bash scripts/package.sh "$GITHUB_REPOSITORY" "$version" "${args[@]}"
+          (cd dist; awk 'length($1) == 64' manifest.txt | sha256sum --check; bash -n install.sh)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          assets=(dist/deviceavg-* dist/install.sh dist/install.ps1 dist/release-public.pem dist/manifest.txt dist/manifest.sig)
-          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
-            if [[ "$draft" != true ]]; then
-              printf 'Version %s is already published.\n' "$GITHUB_REF_NAME"
-              exit 0
-            fi
-            gh release upload "$GITHUB_REF_NAME" --clobber "${assets[@]}"
-          else
-            notes=$(mktemp "$RUNNER_TEMP/deviceavg-notes.XXXXXX")
-            awk '/^## 快速安装$/ { include = 1 } /^## 文档$/ { include = 0 } include' README.md |
-              sed "s|https://github.com/aidreamwin/deviceavg/|https://github.com/$GITHUB_REPOSITORY/|g" > "$notes"
-            test -s "$notes"
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --draft --generate-notes --notes-file "$notes"
-          fi
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          RELEASE_VERSION: ${{ steps.package.outputs.version }}
+        run: bash scripts/publish.sh "$RELEASE_VERSION"

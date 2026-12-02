@@ -20,6 +20,7 @@ if [[ "$role" != hub && "$role" != runner ]]; then usage >&2; exit 2; fi
 shift
 release_repo='@DEVICEAVG_REPOSITORY@'
 release_tag='@DEVICEAVG_TAG@'
+release_version='@DEVICEAVG_VERSION@'
 release_key='@DEVICEAVG_PUBLIC_KEY@'
 repo=$release_repo
 public_key= tls_cert= tls_key= hub_url= pool= device_model= ca_file= ticket_file= token=
@@ -56,7 +57,7 @@ done
 
 [[ $(uname -s) == Linux && -d /run/systemd/system ]] || die "This installer requires Linux with systemd."
 ((EUID == 0)) || die "Run the installer with sudo."
-for tool in curl openssl sha256sum systemctl install getent useradd cmp; do
+for tool in curl sha256sum systemctl install getent useradd; do
   command -v "$tool" >/dev/null || die "Missing dependency: $tool"
 done
 [[ "$repo" =~ ^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$ && "$repo" != ./* && "$repo" != ../* && "$repo" != */. && "$repo" != */.. ]] ||
@@ -78,49 +79,82 @@ socket=/run/deviceavg-updater-$role/control.sock
 umask 077
 stage=$(mktemp -d)
 trap 'rm -f -- "$stage"/manifest.txt "$stage"/manifest.sig "$stage"/deviceavg-* "$stage"/ticket "$stage"/release-public.pem; rmdir -- "$stage"' EXIT
-if [[ -z "$public_key" && "${repo,,}" == "${release_repo,,}" ]]; then
-  public_key=$stage/release-public.pem
-  printf '%s' "$release_key" | openssl base64 -d -A >"$public_key"
+if [[ -z "$public_key" ]]; then
+  [[ "${repo,,}" == "${release_repo,,}" ]] || die "Provide an Ed25519 public key with --public-key for a custom repository."
+  if [[ -n "$release_key" ]]; then
+    command -v openssl >/dev/null || die "Missing dependency: openssl"
+    public_key=$stage/release-public.pem
+    printf '%s' "$release_key" | openssl base64 -d -A >"$public_key"
+  fi
 fi
-[[ -s "$public_key" ]] || die "Provide a trusted Ed25519 PEM with --public-key."
-if [[ -f "$config_dir/updater.json" ]]; then
-  pinned_repo=$(awk -F'"' '$2 == "repo" {print $4}' "$config_dir/updater.json")
+if [[ -n "$public_key" ]]; then
+  [[ -s "$public_key" ]] || die "Provide a trusted Ed25519 PEM with --public-key."
+  command -v openssl >/dev/null || die "Missing dependency: openssl"
+fi
+installer_config=$config_dir/updater.json
+if [[ -f "$installer_config" ]]; then
+  pinned_repo=$(awk -F'"' '$2 == "repo" {print $4}' "$installer_config")
   [[ "${repo,,}" == "${pinned_repo,,}" ]] || die "The installed updater is pinned to $pinned_repo."
-  cmp -s "$public_key" "$config_dir/release-public.pem" || die "The installed updater uses a different public key."
+  pinned_key=$(awk -F'"' '$2 == "public_key" {print $4}' "$installer_config")
+  if [[ -n "$public_key" || -n "$pinned_key" ]]; then
+    cmp -s "$public_key" "$pinned_key" || die "The installed updater uses a different release key."
+  fi
 fi
 
 origin=https://github.com/$repo/releases
 fetch() { curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --retry 2 --connect-timeout 10 --max-time 150 --output "$2" "$1"; }
 
 tag_pattern='^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'
-expected_tag=
-if [[ "${repo,,}" == "${release_repo,,}" && "$release_tag" =~ $tag_pattern ]]; then
-  expected_tag=$release_tag
-  fetch "$origin/download/$release_tag/manifest.txt" "$stage/manifest.txt"
+main_version_pattern='^main-[1-9][0-9]{0,8}\.[1-9][0-9]{0,5}-[0-9a-f]{12}$'
+expected_tag= expected_version= suffix=
+if [[ "${repo,,}" == "${release_repo,,}" ]]; then
+  expected_tag=$release_tag expected_version=$release_version
+  if [[ "$release_tag" == latest && "$release_version" =~ $main_version_pattern ]]; then
+    suffix=-$release_version
+  else
+    [[ "$release_tag" =~ $tag_pattern && "$release_tag" == "$release_version" ]] || die "Invalid installer version."
+  fi
+  fetch "$origin/download/$release_tag/manifest$suffix.txt" "$stage/manifest.txt"
 else
   fetch "$origin/latest/download/manifest.txt" "$stage/manifest.txt"
 fi
 read -r field manifest_repo <"$stage/manifest.txt"
 [[ "$field" == repository && "${manifest_repo,,}" == "${repo,,}" ]] || die "The release belongs to a different repository."
 read -r field tag < <(sed -n '2p' "$stage/manifest.txt")
-[[ "$field" == tag && "$tag" =~ $tag_pattern ]] ||
-  die "The release manifest has an invalid version."
+[[ "$field" == tag && ( "$tag" =~ $tag_pattern || ( "$tag" == latest && "$expected_tag" == latest ) ) ]] ||
+  die "The release manifest has an invalid tag."
 [[ -z "$expected_tag" || "$tag" == "$expected_tag" ]] || die "Release manifest version does not match the installer."
-fetch "$origin/download/$tag/manifest.sig" "$stage/manifest.sig"
-openssl pkeyutl -verify -pubin -inkey "$public_key" -rawin \
-  -in "$stage/manifest.txt" -sigfile "$stage/manifest.sig" >/dev/null ||
-  die "Release signature verification failed."
+version=$tag
+if [[ "$tag" == latest ]]; then
+  read -r field version < <(sed -n '3p' "$stage/manifest.txt")
+  [[ "$field" == version ]] || die "The release manifest is missing a build version."
+fi
+[[ -z "$expected_version" || "$version" == "$expected_version" ]] || die "Release manifest version does not match the installer."
+if [[ -f "$installer_config" ]]; then
+  pinned_version=$(awk -F'"' '$2 == "initial_version" {print $4}' "$installer_config")
+  if [[ "$version" =~ $main_version_pattern ]]; then
+    [[ "$pinned_version" =~ $main_version_pattern ]] || die "The installed updater is pinned to the stable channel."
+  else
+    [[ "$pinned_version" =~ $tag_pattern ]] || die "The installed updater is pinned to the main channel."
+  fi
+fi
+if [[ -n "$public_key" ]]; then
+  fetch "$origin/download/$tag/manifest$suffix.sig" "$stage/manifest.sig"
+  openssl pkeyutl -verify -pubin -inkey "$public_key" -rawin \
+    -in "$stage/manifest.txt" -sigfile "$stage/manifest.sig" >/dev/null ||
+    die "Release signature verification failed."
+fi
 
 prepare_binary() {
   local component=$1 asset digest
-  asset=deviceavg-$component-linux-$arch
+  asset=deviceavg-$component-linux-$arch$suffix
   digest=$(awk -v asset="$asset" '$2 == asset {print $1}' "$stage/manifest.txt")
   [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "Missing checksum for $asset."
   fetch "$origin/download/$tag/$asset" "$stage/deviceavg-$component"
   (cd "$stage"; printf '%s  %s\n' "$digest" "deviceavg-$component" | sha256sum --check --status) ||
     die "Checksum verification failed for $asset."
   chmod 0755 "$stage/deviceavg-$component"
-  [[ $("$stage/deviceavg-$component" --version) == "$tag" ]] || die "Unexpected version for $asset."
+  [[ $("$stage/deviceavg-$component" --version) == "$version" ]] || die "Unexpected version for $asset."
 }
 
 prepare_binary "$role"
@@ -199,23 +233,27 @@ for component in "$role" updater; do
   fi
 done
 
-if [[ ! -f "$config_dir/updater.json" ]]; then
+if [[ ! -f "$installer_config" ]]; then
   installed=$("$bin_dir/$service" --version)
-  [[ "$installed" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]] ||
+  [[ "$installed" =~ $tag_pattern || "$installed" =~ $main_version_pattern ]] ||
     die "The installed component must have a release version."
-  install -m 0644 -o root -g root "$public_key" "$config_dir/release-public.pem"
-  cat >"$config_dir/updater.json.new" <<EOF
+  key_config=
+  if [[ -n "$public_key" ]]; then
+    install -m 0644 -o root -g root "$public_key" "$config_dir/release-public.pem"
+    key_config="  \"public_key\": \"$config_dir/release-public.pem\","
+  fi
+  cat >"$installer_config.new" <<EOF
 {
   "role": "$role",
   "repo": "$repo",
-  "public_key": "$config_dir/release-public.pem",
+$key_config
   "socket": "$socket",
   "data_dir": "$update_dir",
   "binary": "$bin_dir/$service",
   "initial_version": "$installed"
 }
 EOF
-  mv -fT "$config_dir/updater.json.new" "$config_dir/updater.json"
+  mv -fT "$installer_config.new" "$installer_config"
 fi
 
 cat >/etc/systemd/system/"$service".service <<EOF

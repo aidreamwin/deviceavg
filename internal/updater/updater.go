@@ -2,6 +2,7 @@ package updater
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log"
@@ -22,7 +23,7 @@ import (
 type Config struct {
 	Role           string `json:"role"`
 	Repo           string `json:"repo"`
-	PublicKey      string `json:"public_key"`
+	PublicKey      string `json:"public_key,omitempty"`
 	Socket         string `json:"socket"`
 	DataDir        string `json:"data_dir"`
 	Binary         string `json:"binary"`
@@ -46,20 +47,15 @@ type manager struct {
 }
 
 func Serve(ctx context.Context, cfg Config) error {
-	if (cfg.Role != "hub" && cfg.Role != "runner") || !release.ValidTag(cfg.InitialVersion) ||
+	if (cfg.Role != "hub" && cfg.Role != "runner") || !release.ValidVersion(cfg.InitialVersion) ||
 		filepath.Base(cfg.Binary) != release.Executable(cfg.Role) {
 		return errors.New("updater requires a valid role, binary path and initial version")
 	}
-	for _, path := range []string{cfg.DataDir, cfg.Binary, cfg.PublicKey} {
-		if !filepath.IsAbs(path) {
-			return errors.New("updater paths must be absolute")
-		}
+	if !filepath.IsAbs(cfg.DataDir) || !filepath.IsAbs(cfg.Binary) ||
+		(cfg.PublicKey != "" && !filepath.IsAbs(cfg.PublicKey)) {
+		return errors.New("updater paths must be absolute")
 	}
-	keyBytes, err := os.ReadFile(cfg.PublicKey)
-	if err != nil {
-		return err
-	}
-	key, err := release.PublicKey(keyBytes)
+	key, _, err := readReleaseKey(cfg.PublicKey)
 	if err != nil {
 		return err
 	}
@@ -132,6 +128,18 @@ func Serve(ctx context.Context, cfg Config) error {
 	return err
 }
 
+func readReleaseKey(path string) (ed25519.PublicKey, []byte, error) {
+	if path == "" {
+		return nil, nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, err := release.PublicKey(data)
+	return key, data, err
+}
+
 func (m *manager) open() error {
 	err := local.ReadJSON(m.stateFile, &m.state)
 	if errors.Is(err, os.ErrNotExist) {
@@ -141,7 +149,8 @@ func (m *manager) open() error {
 	if err != nil {
 		return err
 	}
-	if !release.ValidTag(m.state.Current) {
+	if !release.ValidVersion(m.state.Current) ||
+		release.IsMainVersion(m.state.Current) != release.IsMainVersion(m.config.InitialVersion) {
 		return errors.New("invalid installed version in updater state")
 	}
 	return nil
@@ -168,7 +177,7 @@ func (m *manager) applyHTTP(w http.ResponseWriter, r *http.Request) {
 	if !transport.Read(w, r, &request, 1024) {
 		return
 	}
-	if !model.ValidID(request.ID) || !release.ValidTag(request.Version) {
+	if !model.ValidID(request.ID) || !release.ValidVersion(request.Version) {
 		transport.Fail(w, 400, "invalid update request")
 		return
 	}
@@ -184,7 +193,7 @@ func (m *manager) applyHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if m.state.Status == "applying" || m.state.Status == "blocked" || request.Version != m.latest ||
 		!release.Newer(request.Version, m.state.Current) {
-		transport.Fail(w, 409, "requested signed version is unavailable or an update is already running")
+		transport.Fail(w, 409, "requested version is unavailable or an update is already running")
 		return
 	}
 	next := model.Update{Current: m.state.Current, ID: request.ID, Target: request.Version, Status: "applying"}
@@ -208,18 +217,22 @@ func (m *manager) save(status model.Update) error {
 func (m *manager) checkLoop(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	tag := ""
+	if release.IsMainVersion(m.config.InitialVersion) {
+		tag = release.MainTag
+	}
 	for {
 		timeout, cancel := context.WithTimeout(ctx, 15*time.Second)
-		manifest, err := m.source.Load(timeout, "")
+		manifest, err := m.source.Load(timeout, tag)
 		cancel()
-		if err == nil && manifest.Assets[m.asset] == "" {
-			err = fmt.Errorf("signed release has no %s asset", m.asset)
+		if err == nil && !manifest.HasBinary(m.asset) {
+			err = fmt.Errorf("release has no %s asset", m.asset)
 		}
 		m.mu.Lock()
 		if err != nil {
 			m.checkErr = err.Error()
 		} else {
-			m.latest, m.checkErr = manifest.Tag, ""
+			m.latest, m.checkErr = manifest.Version, ""
 		}
 		m.mu.Unlock()
 		select {

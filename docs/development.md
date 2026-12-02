@@ -86,27 +86,25 @@ Hub 持久化任务和实际分配的设备。Runner 领取任务后先写本机
 
 ## GitHub Actions 发布
 
-推送 `vX.Y.Z` 标签后，GitHub Actions 检查代码并创建正式 Release。每个包包含 Hub、Runner 和更新器。发布资产还包含可供更新器单独下载的各组件二进制、签名清单、发布公钥，以及 `install.sh` 和 `install.ps1`。[发布工作流](../.github/workflows/release.yml)
+推送 `main` 后，GitHub Actions 通过测试后更新 `latest` 预发行版。构建版本包含 Actions 运行编号、尝试次数和提交短哈希。推送 `vX.Y.Z` 标签后，Actions 创建对应的正式 Release。Hub 控制台生成与自身渠道一致的 Runner 安装命令，更新器也会跟随安装时的渠道。[发布工作流](../.github/workflows/release.yml)
+
+正式版的发行包使用下表中的文件名。预发行版的文件名附带构建版本。每个包包含 Hub、Runner 和更新器。Release 还提供独立的组件二进制、SHA-256 清单和两个安装脚本。
 
 | 平台 | amd64 | arm64 |
 | --- | --- | --- |
 | Linux | `deviceavg-linux-amd64.tar.gz` | `deviceavg-linux-arm64.tar.gz` |
 | Windows | `deviceavg-windows-amd64.zip` | `deviceavg-windows-arm64.zip` |
 
-首次发布前，在发布机生成 Ed25519 密钥，将私钥 PEM 内容配置为 GitHub `release` 环境的 Secret `RELEASE_SIGNING_KEY`。安装脚本内置对应公钥，首次安装后更新器会使用保存在设备上的这把公钥验证后续版本。各版本使用同一发布密钥。
+发布使用 Actions 自带的 `GITHUB_TOKEN`。默认安装器和更新器从 GitHub Releases 通过 HTTPS 获取资产并验证 SHA-256。可在 GitHub 的 `release` 环境配置 `RELEASE_SIGNING_KEY` 启用 Ed25519 签名，此时 Linux 安装器需要 OpenSSL 3。签名模式下，安装器内置公钥，已安装的更新器用该公钥验证后续发行。
+
+在本地构建时，签名密钥的绝对路径可作为第三个参数传入。
 
 ```bash
-openssl genpkey -algorithm Ed25519 -out release-private.pem
-openssl pkey -in release-private.pem -pubout -out release-public.pem
+bash scripts/package.sh aidreamwin/deviceavg main-1.1-0123456789ab
+bash scripts/package.sh aidreamwin/deviceavg v0.1.0
 ```
 
-如需在本地复现构建，使用绝对路径传入签名密钥。
-
-```bash
-bash scripts/package.sh OWNER/REPO v0.1.0 /path/to/release-private.pem
-```
-
-工作流将 README 的快速安装命令加入正式 Release 说明。发布构建也将仓库名写入 Hub，供控制台生成 Runner 安装命令。
+工作流在每个 Release 说明中生成可直接复制的安装命令。`/releases/download/latest/` 指向 `main` 的产物，`/releases/latest/download/` 指向标记为 Latest 的正式版。
 
 ## 安装配置和日志
 

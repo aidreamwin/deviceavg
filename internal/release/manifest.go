@@ -15,6 +15,10 @@ import (
 
 var repoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$`)
 var tagPattern = regexp.MustCompile(`^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
+var mainVersionPattern = regexp.MustCompile(`^main-([1-9][0-9]{0,8})\.([1-9][0-9]{0,5})-[0-9a-f]{12}$`)
+var assetPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
+
+const MainTag = "latest"
 
 func ValidRepo(repo string) bool {
 	left, right, _ := strings.Cut(repo, "/")
@@ -23,11 +27,19 @@ func ValidRepo(repo string) bool {
 
 func ValidTag(tag string) bool { return tagPattern.MatchString(tag) }
 
+func IsMainVersion(version string) bool { return mainVersionPattern.MatchString(version) }
+
+func ValidVersion(version string) bool { return ValidTag(version) || IsMainVersion(version) }
+
 func Newer(candidate, current string) bool {
-	if !ValidTag(candidate) || !ValidTag(current) {
-		return false
+	if ValidTag(candidate) && ValidTag(current) {
+		return newerNumbers(strings.Split(candidate[1:], "."), strings.Split(current[1:], "."))
 	}
-	a, b := strings.Split(candidate[1:], "."), strings.Split(current[1:], ".")
+	a, b := mainVersionPattern.FindStringSubmatch(candidate), mainVersionPattern.FindStringSubmatch(current)
+	return a != nil && b != nil && newerNumbers(a[1:], b[1:])
+}
+
+func newerNumbers(a, b []string) bool {
 	for i := range a {
 		x, _ := strconv.Atoi(a[i])
 		y, _ := strconv.Atoi(b[i])
@@ -55,8 +67,19 @@ func PublicKey(data []byte) (ed25519.PublicKey, error) {
 }
 
 type Manifest struct {
-	Tag    string
-	Assets map[string]string
+	Tag     string
+	Version string
+	Assets  map[string]string
+}
+
+func (m Manifest) HasBinary(name string) bool { return m.Assets[m.binaryAsset(name)] != "" }
+
+func (m Manifest) binaryAsset(name string) string {
+	if m.Tag == MainTag {
+		base := strings.TrimSuffix(name, ".exe")
+		return base + "-" + m.Version + name[len(base):]
+	}
+	return name
 }
 
 func parseManifest(data []byte, repo string) (Manifest, error) {
@@ -69,13 +92,21 @@ func parseManifest(data []byte, repo string) (Manifest, error) {
 		return Manifest{}, errors.New("release manifest belongs to another repository")
 	}
 	tag, ok := strings.CutPrefix(lines[1], "tag ")
-	if !ok || !ValidTag(tag) {
+	if !ok || (tag != MainTag && !ValidTag(tag)) {
 		return Manifest{}, errors.New("release manifest has an invalid tag")
 	}
-	manifest := Manifest{Tag: tag, Assets: make(map[string]string)}
-	for _, line := range lines[2:] {
+	version, entries := tag, lines[2:]
+	if tag == MainTag {
+		version, ok = strings.CutPrefix(entries[0], "version ")
+		if !ok || !IsMainVersion(version) || len(entries) < 2 {
+			return Manifest{}, errors.New("release manifest has an invalid main build version")
+		}
+		entries = entries[1:]
+	}
+	manifest := Manifest{Tag: tag, Version: version, Assets: make(map[string]string)}
+	for _, line := range entries {
 		digest, name, ok := strings.Cut(line, "  ")
-		if !ok || !model.ValidHash(digest) || !model.ValidName(name) || manifest.Assets[name] != "" {
+		if !ok || !model.ValidHash(digest) || !assetPattern.MatchString(name) || manifest.Assets[name] != "" {
 			return Manifest{}, fmt.Errorf("invalid release asset entry for %q", name)
 		}
 		manifest.Assets[name] = digest

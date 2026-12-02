@@ -43,14 +43,10 @@ func InstallWindows(ctx context.Context, input WindowsInstall) error {
 }
 
 func installWindows(ctx context.Context, input WindowsInstall, base string) error {
-	if (input.Role != "hub" && input.Role != "runner") || !release.ValidTag(input.Tag) {
+	if (input.Role != "hub" && input.Role != "runner") || !release.ValidVersion(input.Tag) {
 		return errors.New("invalid Windows installation role or version")
 	}
-	publicPEM, err := os.ReadFile(input.PublicKey)
-	if err != nil {
-		return err
-	}
-	pub, err := release.PublicKey(publicPEM)
+	pub, publicPEM, err := readReleaseKey(input.PublicKey)
 	if err != nil {
 		return err
 	}
@@ -72,7 +68,10 @@ func installWindows(ctx context.Context, input WindowsInstall, base string) erro
 	cfg := Config{
 		Role: input.Role, Repo: input.Repo, InitialVersion: input.Tag,
 		Binary: filepath.Join(dir, release.Executable(input.Role)), Socket: updateipc.Pipe(input.Role),
-		PublicKey: filepath.Join(dir, "release-public.pem"), DataDir: filepath.Join(dir, "updater-data"),
+		DataDir: filepath.Join(dir, "updater-data"),
+	}
+	if len(publicPEM) != 0 {
+		cfg.PublicKey = filepath.Join(dir, "release-public.pem")
 	}
 	updaterBinary := filepath.Join(dir, release.Executable("updater"))
 	updaterConfig := filepath.Join(dir, "updater.json")
@@ -85,12 +84,14 @@ func installWindows(ctx context.Context, input WindowsInstall, base string) erro
 		if !strings.EqualFold(installed.Repo, cfg.Repo) {
 			return errors.New("installed updater is pinned to another GitHub repository")
 		}
-		key, err := os.ReadFile(installed.PublicKey)
+		if release.IsMainVersion(installed.InitialVersion) != release.IsMainVersion(cfg.InitialVersion) {
+			return errors.New("installed updater is pinned to another release channel")
+		}
+		existing, _, err := readReleaseKey(installed.PublicKey)
 		if err != nil {
 			return err
 		}
-		existing, err := release.PublicKey(key)
-		if err != nil || !bytes.Equal(existing, pub) {
+		if !bytes.Equal(existing, pub) {
 			return errors.New("installed updater uses a different release key")
 		}
 		for _, binary := range []string{cfg.Binary, updaterBinary} {
@@ -151,8 +152,10 @@ func installWindows(ctx context.Context, input WindowsInstall, base string) erro
 		if err := downloadBinary(downloadCtx, source, manifest, release.BinaryAsset("updater"), updaterBinary); err != nil {
 			return err
 		}
-		if err := local.WriteFile(cfg.PublicKey, publicPEM, 0644); err != nil {
-			return err
+		if cfg.PublicKey != "" {
+			if err := local.WriteFile(cfg.PublicKey, publicPEM, 0644); err != nil {
+				return err
+			}
 		}
 		if err := input.writeConfig(componentConfig, state, cfg.Socket); err != nil {
 			return err

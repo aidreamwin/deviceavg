@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"deviceavg/internal/model"
 	"deviceavg/internal/release"
 	"deviceavg/internal/store"
 	"deviceavg/internal/transport"
@@ -51,7 +52,11 @@ const runnerLinux = `curl -fsSL %s | sudo bash -s -- runner --hub-url %s --enrol
 const runnerWindows = `& { $ticketFile = [IO.Path]::GetTempFileName(); try { [IO.File]::WriteAllText($ticketFile, %s, [Text.Encoding]::ASCII); & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -Uri %s -ErrorAction Stop).RawContentStream.ToArray()))) -Role runner -HubUrl %s -EnrollmentTokenFile $ticketFile } finally { Remove-Item -LiteralPath $ticketFile -ErrorAction SilentlyContinue } }`
 
 func runnerInstallCommands(hubURL, repo, token string) map[string]string {
-	releases := "https://github.com/" + repo + "/releases/latest/download/"
+	tag := ""
+	if !release.ValidTag(model.Version) {
+		tag = release.MainTag
+	}
+	releases := release.DownloadBase(repo, tag)
 	bashQuote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 	powerShellQuote := func(s string) string {
 		return "'" + strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛").Replace(s) + "'"
