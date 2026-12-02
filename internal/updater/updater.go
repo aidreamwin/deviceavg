@@ -5,12 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +16,7 @@ import (
 	"deviceavg/internal/model"
 	"deviceavg/internal/release"
 	"deviceavg/internal/transport"
+	"deviceavg/internal/updateipc"
 )
 
 type Config struct {
@@ -43,15 +41,16 @@ type manager struct {
 	checkErr   string
 	recovering bool
 	requests   chan model.ApplyUpdate
+	stop       func(context.Context) error
 	restart    func(context.Context) error
 }
 
 func Serve(ctx context.Context, cfg Config) error {
-	if runtime.GOOS != "linux" || (cfg.Role != "hub" && cfg.Role != "runner") ||
-		!release.ValidTag(cfg.InitialVersion) || filepath.Base(cfg.Binary) != "deviceavg-"+cfg.Role {
-		return errors.New("updater requires Linux, a valid role and a signed initial version")
+	if (cfg.Role != "hub" && cfg.Role != "runner") || !release.ValidTag(cfg.InitialVersion) ||
+		filepath.Base(cfg.Binary) != release.Executable(cfg.Role) {
+		return errors.New("updater requires a valid role, binary path and initial version")
 	}
-	for _, path := range []string{cfg.DataDir, cfg.Binary, cfg.Socket, cfg.PublicKey} {
+	for _, path := range []string{cfg.DataDir, cfg.Binary, cfg.PublicKey} {
 		if !filepath.IsAbs(path) {
 			return errors.New("updater paths must be absolute")
 		}
@@ -77,34 +76,20 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 	defer lock.Close()
 	m := &manager{config: cfg, source: source, stateFile: filepath.Join(cfg.DataDir, "update.json"),
-		backup: cfg.Binary + ".previous", asset: "deviceavg-" + cfg.Role + "-linux-" + runtime.GOARCH,
+		backup: cfg.Binary + ".previous", asset: release.BinaryAsset(cfg.Role),
 		recovering: true, requests: make(chan model.ApplyUpdate, 1),
+		stop:    func(ctx context.Context) error { return stopForReplacement(ctx, cfg.Role) },
 		restart: func(ctx context.Context) error { return restartService(ctx, cfg.Role) },
 	}
 	if err := m.open(); err != nil {
 		return err
 	}
 
-	info, err := os.Lstat(cfg.Socket)
-	switch {
-	case err == nil:
-		if info.Mode()&os.ModeSocket == 0 {
-			return errors.New("updater socket path is occupied by another file")
-		}
-		if err := os.Remove(cfg.Socket); err != nil {
-			return err
-		}
-	case !errors.Is(err, os.ErrNotExist):
-		return err
-	}
-	listener, err := net.Listen("unix", cfg.Socket)
+	listener, err := updateipc.Listen(cfg.Socket, cfg.Role)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	if err := os.Chmod(cfg.Socket, 0660); err != nil {
-		return err
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", m.statusHTTP)
 	mux.HandleFunc("POST /apply", m.applyHTTP)
@@ -129,6 +114,12 @@ func Serve(ctx context.Context, cfg Config) error {
 	})
 	errs := make(chan error, 1)
 	go func() { errs <- server.Serve(listener) }()
+	if err := local.Ready(ctx); err != nil {
+		cancel()
+		_ = server.Close()
+		workers.Wait()
+		return err
+	}
 	log.Printf("DeviceAVG updater for %s listening at %s", cfg.Role, cfg.Socket)
 	select {
 	case <-ctx.Done():
@@ -258,16 +249,20 @@ func (m *manager) apply(ctx context.Context, request model.ApplyUpdate) {
 		return
 	}
 	defer os.Remove(staged)
+	if err := m.stopForSwap(ctx); err != nil {
+		m.rollback(err, true)
+		return
+	}
 	if err := os.Link(m.config.Binary, m.backup); err != nil {
-		m.rollback(fmt.Errorf("back up installed binary: %w", err), false)
+		m.rollback(fmt.Errorf("back up installed binary: %w", err), true)
 		return
 	}
 	if err := local.SyncDir(filepath.Dir(m.config.Binary)); err != nil {
-		m.rollback(err, false)
+		m.rollback(err, true)
 		return
 	}
-	if err := os.Rename(staged, m.config.Binary); err != nil {
-		m.rollback(fmt.Errorf("install binary: %w", err), false)
+	if err := local.Replace(staged, m.config.Binary); err != nil {
+		m.rollback(fmt.Errorf("install binary: %w", err), true)
 		return
 	}
 	if err := local.SyncDir(filepath.Dir(m.config.Binary)); err != nil {
@@ -291,12 +286,16 @@ func (m *manager) apply(ctx context.Context, request model.ApplyUpdate) {
 	log.Printf("updated %s to %s", m.config.Role, request.Version)
 }
 
-func (m *manager) stage(ctx context.Context, version string) (path string, err error) {
+func (m *manager) stage(ctx context.Context, version string) (string, error) {
 	manifest, err := m.source.Load(ctx, version)
 	if err != nil {
 		return "", err
 	}
-	file, err := os.CreateTemp(filepath.Dir(m.config.Binary), ".update-")
+	return stageBinary(ctx, m.source, manifest, m.asset, filepath.Dir(m.config.Binary))
+}
+
+func stageBinary(ctx context.Context, source *release.Source, manifest release.Manifest, asset, dir string) (path string, err error) {
+	file, err := os.CreateTemp(dir, ".update-")
 	if err != nil {
 		return "", err
 	}
@@ -306,7 +305,7 @@ func (m *manager) stage(ctx context.Context, version string) (path string, err e
 			_ = os.Remove(file.Name())
 		}
 	}()
-	if err := m.source.Download(ctx, manifest, m.asset, file); err != nil {
+	if err := source.Download(ctx, manifest, asset, file); err != nil {
 		return "", err
 	}
 	if err := file.Chmod(0755); err != nil {
@@ -315,33 +314,21 @@ func (m *manager) stage(ctx context.Context, version string) (path string, err e
 	return file.Name(), file.Sync()
 }
 
-func restartService(ctx context.Context, role string) error {
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	unit := "deviceavg-" + role + ".service"
-	data, err := exec.CommandContext(ctx, "systemctl", "restart", unit).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("restart %s: %w %s", unit, err, strings.TrimSpace(string(data)))
-	}
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-	}
-	return exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", unit).Run()
-}
-
 func (m *manager) rollback(cause error, restart bool) {
 	status := "failed"
 	dir := filepath.Dir(m.config.Binary)
-	// After a swap, the hard link keeps the previous executable available across a power loss.
-	if _, err := os.Lstat(m.backup); err == nil {
-		if err := os.Rename(m.backup, m.config.Binary); err != nil {
-			status, cause = "blocked", errors.Join(cause, fmt.Errorf("restore previous binary: %w", err))
+	if backup, err := os.Stat(m.backup); err == nil {
+		current, currentErr := os.Stat(m.config.Binary)
+		if currentErr == nil && os.SameFile(backup, current) {
+			err = os.Remove(m.backup)
 		} else {
-			cause = errors.Join(cause, local.SyncDir(dir))
+			err = m.stopForSwap(context.Background())
+			if err == nil {
+				err = local.Replace(m.backup, m.config.Binary)
+			}
+		}
+		if err = errors.Join(err, local.SyncDir(dir)); err != nil {
+			status, cause = "blocked", errors.Join(cause, fmt.Errorf("restore previous binary: %w", err))
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		status, cause = "blocked", errors.Join(cause, err)
@@ -364,6 +351,13 @@ func (m *manager) rollback(cause error, restart bool) {
 		m.state.Status = "blocked"
 		m.state.Message = "could not persist update recovery status"
 	}
+}
+
+func (m *manager) stopForSwap(ctx context.Context) error {
+	if m.stop == nil {
+		return nil
+	}
+	return m.stop(ctx)
 }
 
 func (m *manager) cleanupBackup() {

@@ -128,10 +128,30 @@
   <dialog id="ticket-dialog" aria-labelledby="ticket-title">
     <form method="dialog"><button class="close" aria-label="关闭">×</button></form>
     <h2 id="ticket-title">接入 Runner</h2>
-    <p>运行 Runner 安装命令时输入此令牌。每台设备生成一个。</p>
-    <label for="ticket-token">一次性接入令牌</label>
-    <div class="copy-line"><input id="ticket-token" readonly spellcheck="false"><button id="copy-ticket" class="secondary">复制</button></div>
-    <p id="ticket-expiry" class="muted"></p>
+    <fieldset class="install-platform">
+      <legend>目标平台</legend>
+      <label><input type="radio" name="runner-platform" value="linux" checked> Linux</label>
+      <label><input type="radio" name="runner-platform" value="windows"> Windows</label>
+    </fieldset>
+    <label for="runner-hub-url">Hub 地址</label>
+    <input id="runner-hub-url" type="url" autocomplete="off" spellcheck="false" required aria-describedby="runner-address-hint">
+    <p id="runner-address-hint" class="muted" hidden></p>
+
+    <label for="runner-install-command">安装命令</label>
+    <textarea id="runner-install-command" rows="5" readonly spellcheck="false"></textarea>
+    <p id="runner-install-hint" class="muted"></p>
+    <div class="install-actions">
+      <button id="copy-install" class="primary" disabled>复制安装命令</button>
+      <span id="install-status" class="muted" role="status"></span>
+    </div>
+
+    <details id="manual-enroll">
+      <summary>手动接入令牌</summary>
+      <div class="copy-line">
+        <input id="ticket-token" readonly spellcheck="false" aria-label="一次性接入令牌">
+        <button id="copy-ticket" class="secondary" disabled>复制令牌</button>
+      </div>
+    </details>
   </dialog>
 </body>
 </html>

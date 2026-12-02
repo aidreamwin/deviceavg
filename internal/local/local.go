@@ -67,7 +67,7 @@ func WriteFile(path string, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := Replace(tmp.Name(), path); err != nil {
 		return err
 	}
 	return SyncDir(dir)

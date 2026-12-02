@@ -35,6 +35,14 @@ func Fail(w http.ResponseWriter, status int, message string) {
 	Write(w, status, Error{Message: message})
 }
 
+func BearerToken(r *http.Request) string {
+	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return token
+}
+
 func Read(w http.ResponseWriter, r *http.Request, out any, limit int64) bool {
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if contentType != "application/json" {
@@ -93,7 +101,7 @@ func Do(ctx context.Context, client *http.Client, method, target, token string, 
 
 func HubURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" ||
 		(u.Path != "" && u.Path != "/") {
 		return "", errors.New("hub_url must be an HTTPS origin")
 	}

@@ -12,3 +12,15 @@ func lockFile(f *os.File) error {
 }
 
 func SyncDir(string) error { return nil }
+
+func Replace(source, target string) error {
+	src, err := windows.UTF16PtrFromString(source)
+	if err != nil {
+		return err
+	}
+	dst, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(src, dst, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+}

@@ -60,7 +60,9 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return runner.Serve(ctx, cfg)
+		return local.RunService(ctx, local.ComponentService("runner"), cfg.DataDir, func(ctx context.Context) error {
+			return runner.Serve(ctx, cfg)
+		})
 	}
 	if ticketFile == "" {
 		return errors.New("--enrollment-token-file is required")

@@ -8,6 +8,7 @@ import (
 
 	"deviceavg/internal/model"
 	"deviceavg/internal/transport"
+	"deviceavg/internal/updateipc"
 )
 
 type Client struct {
@@ -18,11 +19,10 @@ func New(path string) *Client {
 	if path == "" {
 		return nil
 	}
-	dialer := &net.Dialer{Timeout: time.Second}
 	client := transport.NewClient()
 	client.Timeout = 3 * time.Second
 	client.Transport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "unix", path)
+		return updateipc.Dial(ctx, path)
 	}}
 	return &Client{http: client}
 }

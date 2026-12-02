@@ -14,21 +14,15 @@ import (
 	"time"
 
 	"deviceavg/internal/config"
+	"deviceavg/internal/hub/api"
 	"deviceavg/internal/local"
 	"deviceavg/internal/model"
 	"deviceavg/internal/store"
-	"deviceavg/internal/transport"
 	"deviceavg/internal/updateclient"
 )
 
 //go:embed web
 var assets embed.FS
-
-type hub struct {
-	store   *store.Store
-	config  config.Hub
-	updater *updateclient.Client
-}
 
 func Serve(ctx context.Context, cfg config.Hub) error {
 	if err := cfg.Validate(); err != nil {
@@ -48,10 +42,17 @@ func Serve(ctx context.Context, cfg config.Hub) error {
 		return err
 	}
 	defer database.Close()
-	instance := &hub{store: database, config: cfg, updater: updateclient.New(cfg.UpdateSocket)}
+	web, err := fs.Sub(assets, "web")
+	if err != nil {
+		return err
+	}
+	router, err := api.NewRouter(cfg, database, updateclient.New(cfg.UpdateSocket), web)
+	if err != nil {
+		return err
+	}
 
 	server := &http.Server{
-		Handler:           instance.handler(),
+		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       12 * time.Second,
 		WriteTimeout:      20 * time.Second,
@@ -75,7 +76,7 @@ func Serve(ctx context.Context, cfg config.Hub) error {
 		go func() { errs <- server.Serve(listener) }()
 	}
 	defer server.Close()
-	if err := local.Ready(); err != nil {
+	if err := local.Ready(ctx); err != nil {
 		return err
 	}
 	log.Printf("DeviceAVG Hub %s listening on %s", model.Version, listener.Addr())
@@ -98,46 +99,4 @@ func Serve(ctx context.Context, cfg config.Hub) error {
 			}
 		}
 	}
-}
-
-func (h *hub) handler() http.Handler {
-	mux := http.NewServeMux()
-	web, err := fs.Sub(assets, "web")
-	if err != nil {
-		panic(err)
-	}
-	files := http.FileServerFS(web)
-	for _, route := range []string{"GET /{$}", "GET /app.js", "GET /style.css"} {
-		mux.Handle(route, files)
-	}
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		transport.Write(w, 200, map[string]string{"status": "ok", "version": model.Version})
-	})
-	mux.HandleFunc("POST /api/v1/login", h.login)
-	mux.HandleFunc("POST /api/v1/runner/enroll", h.enroll)
-	mux.HandleFunc("POST /api/v1/runner/sync", h.sync)
-	mux.HandleFunc("GET /api/v1/session", h.admin(func(w http.ResponseWriter, _ *http.Request) {
-		transport.Write(w, 200, map[string]string{"version": model.Version})
-	}))
-	mux.HandleFunc("POST /api/v1/logout", h.admin(h.logout))
-	mux.HandleFunc("GET /api/v1/runners", h.admin(h.runners))
-	mux.HandleFunc("POST /api/v1/enrollments", h.admin(h.ticket))
-	mux.HandleFunc("GET /api/v1/runners/{id}/metrics", h.admin(h.history))
-	mux.HandleFunc("GET /api/v1/jobs", h.admin(h.jobs))
-	mux.HandleFunc("POST /api/v1/jobs", h.admin(h.addJob))
-	mux.HandleFunc("GET /api/v1/jobs/{id}", h.admin(h.job))
-	mux.HandleFunc("GET /api/v1/updates/hub", h.admin(h.hubUpdate))
-	mux.HandleFunc("POST /api/v1/updates/hub", h.admin(h.applyHub))
-	mux.HandleFunc("POST /api/v1/runners/{id}/update", h.admin(h.applyRunner))
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy",
-			"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
-		if r.URL.Path == "/" || r.URL.Path == "/app.js" || r.URL.Path == "/style.css" {
-			w.Header().Set("Cache-Control", "no-cache")
-		}
-		mux.ServeHTTP(w, r)
-	})
 }

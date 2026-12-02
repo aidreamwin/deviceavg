@@ -26,6 +26,13 @@ jobs:
       - run: node --check internal/hub/web/app.js
       - if: runner.os == 'Linux'
         run: bash -n scripts/install.sh && bash -n scripts/package.sh
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path 'scripts/install.ps1').Path, [ref]$null, [ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -55,7 +62,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          assets=(dist/deviceavg-* dist/install.sh dist/manifest.txt dist/manifest.sig)
+          assets=(dist/deviceavg-* dist/install.sh dist/install.ps1 dist/release-public.pem dist/manifest.txt dist/manifest.sig)
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
             if [[ "$draft" != true ]]; then
               printf 'Version %s is already published.\n' "$GITHUB_REF_NAME"
@@ -63,6 +70,10 @@ jobs:
             fi
             gh release upload "$GITHUB_REF_NAME" --clobber "${assets[@]}"
           else
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --draft --generate-notes
+            notes=$(mktemp "$RUNNER_TEMP/deviceavg-notes.XXXXXX")
+            awk '/^## 快速安装$/ { include = 1 } /^## 文档$/ { include = 0 } include' README.md |
+              sed "s|https://github.com/aidreamwin/deviceavg/|https://github.com/$GITHUB_REPOSITORY/|g" > "$notes"
+            test -s "$notes"
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --draft --generate-notes --notes-file "$notes"
           fi
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest

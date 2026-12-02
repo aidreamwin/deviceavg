@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"deviceavg/internal/config"
+	"deviceavg/internal/local"
 	"deviceavg/internal/model"
 	"deviceavg/internal/updater"
 )
@@ -25,6 +26,11 @@ func run(args []string) error {
 	if len(args) == 1 && args[0] == "--version" {
 		fmt.Println(model.Version)
 		return nil
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if len(args) > 0 && args[0] == "install" {
+		return install(ctx, args[1:])
 	}
 	if len(args) == 0 || args[0] != "serve" {
 		return errors.New("usage: deviceavg-updater serve --config PATH")
@@ -41,7 +47,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return updater.Serve(ctx, cfg)
+	return local.RunService(ctx, local.UpdaterService(cfg.Role), cfg.DataDir, func(ctx context.Context) error {
+		return updater.Serve(ctx, cfg)
+	})
 }

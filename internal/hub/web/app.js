@@ -427,21 +427,115 @@ $("login-form").addEventListener("submit", (event) => submit(event, async () => 
 $("logout").addEventListener("click", async () => {
   try { await api("/logout", {}); showLogin(); } catch (error) { report(error); }
 });
-$("enroll").addEventListener("click", (event) => submit(event, async () => {
+const enrollment = { bundle: null, pending: false, sequence: 0, timer: 0 };
+const platformInputs = [...document.querySelectorAll('[name="runner-platform"]')];
+
+function installStatus(message, error = false) {
+  $("install-status").textContent = message;
+  $("install-status").classList.toggle("error", error);
+}
+
+function readEnrollmentOrigin() {
+  const url = new URL($("runner-hub-url").value.trim());
+  const loopback = url.hostname === "localhost" || url.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(url.hostname);
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash ||
+      (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))) {
+    throw new Error("请输入 Hub 的访问地址，跨主机接入使用 HTTPS。");
+  }
+  return { origin: url.origin, loopback };
+}
+
+function renderInstall() {
+  const platform = platformInputs.find((item) => item.checked).value;
+  const { bundle, pending } = enrollment;
+  $("runner-install-command").value = bundle?.commands[platform] || "";
+  $("ticket-token").value = bundle?.token || "";
+  $("runner-install-hint").textContent = platform === "windows"
+    ? "在目标机的管理员 PowerShell 中粘贴并执行。"
+    : "在目标机的 Bash 中粘贴并执行。";
+  let loopback = false;
+  try { loopback = readEnrollmentOrigin().loopback; } catch {}
+  $("runner-address-hint").hidden = !loopback;
+  $("runner-address-hint").textContent = loopback ? "本机地址只适用于与 Hub 同机部署。跨主机请选择设备可访问的 HTTPS 地址。" : "";
+  $("copy-install").disabled = pending;
+  $("copy-ticket").disabled = pending;
+  if (pending) installStatus("正在生成安装命令…");
+  else if (bundle) installStatus("一次性接入 · " + date(bundle.expires_at) + " 前有效");
+  else installStatus("");
+}
+
+async function prepareInstall() {
+  clearTimeout(enrollment.timer);
+  const sequence = ++enrollment.sequence;
+  enrollment.bundle = null;
+  enrollment.pending = false;
+  let origin;
   try {
-    const ticket = await api("/enrollments", {});
-    $("ticket-token").value = ticket.token;
-    $("ticket-expiry").textContent = "有效期至 " + date(ticket.expires_at);
-    $("copy-ticket").textContent = "复制";
-    $("ticket-dialog").showModal();
-  } catch (error) { report(error); }
-}));
-$("copy-ticket").addEventListener("click", async () => {
-  const input = $("ticket-token");
-  try { await navigator.clipboard.writeText(input.value); $("copy-ticket").textContent = "已复制"; }
-  catch { input.select(); }
+    ({ origin } = readEnrollmentOrigin());
+  } catch {
+    renderInstall();
+    installStatus("请输入 Hub 的访问地址，跨主机接入使用 HTTPS。", true);
+    return;
+  }
+  enrollment.pending = true;
+  renderInstall();
+  try {
+    const bundle = await api("/enrollments/install", { hub_url: origin });
+    if (sequence !== enrollment.sequence || !$("ticket-dialog").open) return;
+    enrollment.bundle = bundle;
+    enrollment.pending = false;
+    renderInstall();
+  } catch (error) {
+    if (sequence !== enrollment.sequence || !$("ticket-dialog").open) return;
+    enrollment.pending = false;
+    renderInstall();
+    if (error.status === 401) report(error);
+    else installStatus("安装命令生成失败，请重试。", true);
+  }
+}
+
+async function copyEnrollment(field) {
+  if (!enrollment.bundle || enrollment.bundle.expires_at <= Date.now()) await prepareInstall();
+  if (!$("ticket-dialog").open || !field.value) return;
+  try {
+    await navigator.clipboard.writeText(field.value);
+  } catch {
+    field.focus();
+    field.select();
+    let copied = false;
+    try { copied = document.execCommand("copy"); } catch {}
+    if (!copied) {
+      installStatus("已选中全部内容，可用复制快捷键。");
+      return;
+    }
+  }
+  installStatus("已复制");
+}
+
+$("enroll").addEventListener("click", () => {
+  $("runner-hub-url").value = location.origin;
+  $("manual-enroll").open = false;
+  $("ticket-dialog").showModal();
+  prepareInstall();
 });
-$("ticket-dialog").addEventListener("close", () => { $("ticket-token").value = ""; });
+for (const input of platformInputs) input.addEventListener("change", renderInstall);
+$("runner-hub-url").addEventListener("input", () => {
+  clearTimeout(enrollment.timer);
+  enrollment.sequence++;
+  enrollment.bundle = null;
+  enrollment.pending = false;
+  renderInstall();
+  enrollment.timer = setTimeout(prepareInstall, 350);
+});
+$("copy-install").addEventListener("click", () => copyEnrollment($("runner-install-command")));
+$("copy-ticket").addEventListener("click", () => copyEnrollment($("ticket-token")));
+$("ticket-dialog").addEventListener("close", () => {
+  clearTimeout(enrollment.timer);
+  enrollment.sequence++;
+  enrollment.bundle = null;
+  enrollment.pending = false;
+  renderInstall();
+});
 $("search").addEventListener("input", renderRunners);
 $("mode").addEventListener("change", poolInfo);
 $("action").addEventListener("change", poolInfo);

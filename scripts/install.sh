@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Parse the complete installer before running it when it is read from a pipe.
+{
 set -euo pipefail
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
@@ -6,8 +8,9 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'EOF'
 Usage:
-  install.sh hub --repo OWNER/REPO --public-key FILE [--listen ADDRESS] [--tls-cert FILE --tls-key FILE] [--secure-cookie]
-  install.sh runner --repo OWNER/REPO --public-key FILE --hub-url URL [--name NAME] [--pool NAME] [--device-model NAME] [--ca-file FILE] [--enrollment-token-file FILE]
+  install.sh hub [--listen ADDRESS] [--tls-cert FILE --tls-key FILE] [--secure-cookie]
+  install.sh runner [--hub-url URL] [--name NAME] [--pool NAME] [--device-model NAME] [--ca-file FILE] [--enrollment-token TOKEN | --enrollment-token-file FILE]
+  Use --repo OWNER/REPO --public-key FILE to specify a release repository and key.
 EOF
 }
 
@@ -15,9 +18,13 @@ role=${1:-}
 if [[ "$role" == --help || "$role" == -h ]]; then usage; exit 0; fi
 if [[ "$role" != hub && "$role" != runner ]]; then usage >&2; exit 2; fi
 shift
-repo= public_key= tls_cert= tls_key= hub_url= pool= device_model= ca_file= ticket_file=
+release_repo='@DEVICEAVG_REPOSITORY@'
+release_tag='@DEVICEAVG_TAG@'
+release_key='@DEVICEAVG_PUBLIC_KEY@'
+repo=$release_repo
+public_key= tls_cert= tls_key= hub_url= pool= device_model= ca_file= ticket_file= token=
 name=$(hostname)
-listen=127.0.0.1:8080
+listen=
 secure_cookie=false
 while (($#)); do
   case "$1" in
@@ -36,11 +43,16 @@ while (($#)); do
     --pool) pool=$2 ;;
     --device-model) device_model=$2 ;;
     --ca-file) ca_file=$2 ;;
+    --enrollment-token)
+      [[ "$2" =~ ^[0-9a-f]{64}$ ]] || die "Invalid Runner enrollment token."
+      token=$2
+      ;;
     --enrollment-token-file) ticket_file=$2 ;;
     *) die "Unknown option $1" ;;
   esac
   shift 2
 done
+[[ -z "$ticket_file" || -z "$token" ]] || die "Use only one enrollment token option."
 
 [[ $(uname -s) == Linux && -d /run/systemd/system ]] || die "This installer requires Linux with systemd."
 ((EUID == 0)) || die "Run the installer with sudo."
@@ -49,42 +61,51 @@ for tool in curl openssl sha256sum systemctl install getent useradd cmp; do
 done
 [[ "$repo" =~ ^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$ && "$repo" != ./* && "$repo" != ../* && "$repo" != */. && "$repo" != */.. ]] ||
   die "Provide a GitHub repository as OWNER/REPO."
-[[ -f "$public_key" ]] || die "Provide a trusted Ed25519 PEM with --public-key."
 case "$(uname -m)" in
   x86_64) arch=amd64 ;;
   aarch64|arm64) arch=arm64 ;;
   *) die "This architecture has no release package." ;;
 esac
-if [[ -n "$tls_cert" || -n "$tls_key" ]]; then
-  [[ -f "$tls_cert" && -f "$tls_key" ]] || die "--tls-cert and --tls-key must both be readable files."
-fi
-if [[ -n "$ca_file" ]]; then [[ -f "$ca_file" ]] || die "Cannot read the Hub CA file."; fi
-
 service=deviceavg-$role
 updater_service=deviceavg-updater@$role
 config_dir=/etc/deviceavg/$role
+admin_token_pending=$config_dir/.admin-token-pending
 bin_dir=/opt/deviceavg/$role
 data_dir=/var/lib/$service
 update_dir=/var/lib/deviceavg-updater-$role
 socket=/run/deviceavg-updater-$role/control.sock
+
+umask 077
+stage=$(mktemp -d)
+trap 'rm -f -- "$stage"/manifest.txt "$stage"/manifest.sig "$stage"/deviceavg-* "$stage"/ticket "$stage"/release-public.pem; rmdir -- "$stage"' EXIT
+if [[ -z "$public_key" && "${repo,,}" == "${release_repo,,}" ]]; then
+  public_key=$stage/release-public.pem
+  printf '%s' "$release_key" | openssl base64 -d -A >"$public_key"
+fi
+[[ -s "$public_key" ]] || die "Provide a trusted Ed25519 PEM with --public-key."
 if [[ -f "$config_dir/updater.json" ]]; then
   pinned_repo=$(awk -F'"' '$2 == "repo" {print $4}' "$config_dir/updater.json")
   [[ "${repo,,}" == "${pinned_repo,,}" ]] || die "The installed updater is pinned to $pinned_repo."
   cmp -s "$public_key" "$config_dir/release-public.pem" || die "The installed updater uses a different public key."
 fi
 
-umask 077
-stage=$(mktemp -d)
-trap 'rm -f -- "$stage"/manifest.txt "$stage"/manifest.sig "$stage"/deviceavg-* "$stage"/ticket; rmdir -- "$stage"' EXIT
 origin=https://github.com/$repo/releases
 fetch() { curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --retry 2 --connect-timeout 10 --max-time 150 --output "$2" "$1"; }
 
-fetch "$origin/latest/download/manifest.txt" "$stage/manifest.txt"
+tag_pattern='^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'
+expected_tag=
+if [[ "${repo,,}" == "${release_repo,,}" && "$release_tag" =~ $tag_pattern ]]; then
+  expected_tag=$release_tag
+  fetch "$origin/download/$release_tag/manifest.txt" "$stage/manifest.txt"
+else
+  fetch "$origin/latest/download/manifest.txt" "$stage/manifest.txt"
+fi
 read -r field manifest_repo <"$stage/manifest.txt"
 [[ "$field" == repository && "${manifest_repo,,}" == "${repo,,}" ]] || die "The release belongs to a different repository."
 read -r field tag < <(sed -n '2p' "$stage/manifest.txt")
-[[ "$field" == tag && "$tag" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]] ||
+[[ "$field" == tag && "$tag" =~ $tag_pattern ]] ||
   die "The release manifest has an invalid version."
+[[ -z "$expected_tag" || "$tag" == "$expected_tag" ]] || die "Release manifest version does not match the installer."
 fetch "$origin/download/$tag/manifest.sig" "$stage/manifest.sig"
 openssl pkeyutl -verify -pubin -inkey "$public_key" -rawin \
   -in "$stage/manifest.txt" -sigfile "$stage/manifest.sig" >/dev/null ||
@@ -104,16 +125,41 @@ prepare_binary() {
 
 prepare_binary "$role"
 prepare_binary updater
-if [[ "$role" == runner && ! -f "$config_dir/config.json" ]]; then
-  [[ -n "$hub_url" ]] || die "Provide the Hub address with --hub-url."
-  if [[ -n "$ticket_file" ]]; then
-    install -m 0600 "$ticket_file" "$stage/ticket"
+if [[ ! -f "$config_dir/config.json" ]]; then
+  if [[ "$role" == hub ]]; then
+    if [[ -z "$listen" && -z "$tls_cert" && -z "$tls_key" && "$secure_cookie" == false ]] && ( : </dev/tty ) 2>/dev/null; then
+      IFS= read -rp '配置供其他主机连接的 HTTPS？[y/N] ' use_https </dev/tty || use_https=
+      case "${use_https,,}" in
+        y|yes)
+          IFS= read -rp '监听地址 [0.0.0.0:8443]：' listen </dev/tty || listen=
+          listen=${listen:-0.0.0.0:8443}
+          IFS= read -rp 'HTTPS 证书 PEM 文件：' tls_cert </dev/tty || die "Missing TLS certificate."
+          IFS= read -rp 'HTTPS 私钥 PEM 文件：' tls_key </dev/tty || die "Missing TLS private key."
+          [[ -n "$tls_cert" && -n "$tls_key" ]] || die "Provide both HTTPS files."
+          ;;
+      esac
+    fi
+    listen=${listen:-127.0.0.1:8080}
+    if [[ -n "$tls_cert" || -n "$tls_key" ]]; then
+      [[ -f "$tls_cert" && -f "$tls_key" ]] || die "--tls-cert and --tls-key must both be readable files."
+    fi
   else
-    printf 'Runner enrollment token: ' >/dev/tty
-    IFS= read -rs token </dev/tty || die "Provide a token or --enrollment-token-file."
-    printf '\n' >/dev/tty
-    printf '%s\n' "$token" >"$stage/ticket"
-    unset token
+    if [[ -z "$hub_url" ]] && ( : </dev/tty ) 2>/dev/null; then
+      IFS= read -rp 'Hub 地址 [http://127.0.0.1:8080]：' hub_url </dev/tty || hub_url=
+    fi
+    hub_url=${hub_url:-http://127.0.0.1:8080}
+    if [[ -n "$ca_file" ]]; then [[ -f "$ca_file" ]] || die "Cannot read the Hub CA file."; fi
+    if [[ -n "$ticket_file" ]]; then
+      install -m 0600 "$ticket_file" "$stage/ticket"
+    else
+      if [[ -z "$token" ]]; then
+        ( : </dev/tty ) 2>/dev/null || die "Provide --enrollment-token-file when a terminal is unavailable."
+        IFS= read -rsp 'Runner 接入令牌：' token </dev/tty || die "Missing Runner enrollment token."
+        printf '\n' >/dev/tty
+      fi
+      printf '%s\n' "$token" >"$stage/ticket"
+      unset token
+    fi
   fi
 fi
 
@@ -132,6 +178,7 @@ if [[ ! -f "$config_dir/config.json" ]]; then
       args+=(--tls-cert "$config_dir/tls.crt" --tls-key "$config_dir/tls.key")
     fi
     if "$secure_cookie"; then args+=(--secure-cookie); fi
+    : >"$admin_token_pending"
   else
     args+=(--hub-url "$hub_url" --name "$name" --pool "$pool" --device-model "$device_model" --enrollment-token-file "$stage/ticket")
     if [[ -n "$ca_file" ]]; then
@@ -235,6 +282,14 @@ systemctl daemon-reload
 systemctl enable --now "$updater_service.service" "$service.service"
 if [[ "$role" == hub ]]; then
   printf 'Hub and updater started. Administrator token is stored in %s/config.json.\n' "$config_dir"
+  if [[ -f "$admin_token_pending" ]]; then
+    admin_token_pattern='"admin_token"[[:space:]]*:[[:space:]]*"([0-9a-f]{64})"'
+    [[ $(<"$config_dir/config.json") =~ $admin_token_pattern ]] ||
+      die "Could not read admin_token from $config_dir/config.json."
+    printf 'admin_token=%s\n' "${BASH_REMATCH[1]}"
+    rm -f -- "$admin_token_pending"
+  fi
 else
   printf 'Runner and updater started. Check enrollment in the Hub console or with journalctl -u %s.\n' "$service"
 fi
+}

@@ -150,6 +150,30 @@ dialog p { margin: 8px 0 14px; }
 .close { position: absolute; top: 8px; right: 10px; border: 0; background: #f2f6fb; color: var(--ink); padding: 4px 9px; border-radius: 6px; font-size: 22px; }
 .copy-line { display: flex; gap: 7px; margin-top: 7px; }
 .copy-line input { min-width: 0; font-family: Consolas, monospace; }
+#ticket-dialog { width: min(600px, calc(100vw - 28px)); }
+#ticket-dialog h2 { margin-bottom: 17px; }
+#ticket-dialog > input, #ticket-dialog textarea { margin: 6px 0 11px; }
+.install-platform { display: flex; gap: 8px; padding: 0; margin: 0 0 14px; border: 0; }
+.install-platform legend { margin-bottom: 6px; padding: 0; color: #344760; font-size: 13px; font-weight: 650; }
+.install-platform label { display: inline-flex; align-items: center; gap: 7px; padding: 7px 10px; border: 1px solid #d4dfed; border-radius: 7px; cursor: pointer; }
+.install-platform label:has(input:checked) { border-color: #8bb7f4; background: #eef5ff; color: #1459bb; }
+.install-platform input { width: auto; min-height: 0; margin: 0; accent-color: var(--blue); }
+#ticket-dialog textarea {
+  display: block;
+  width: 100%;
+  min-height: 106px;
+  resize: vertical;
+  padding: 9px 10px;
+  border: 1px solid #d4dfed;
+  border-radius: 7px;
+  color: var(--ink);
+  background: #f7f9fc;
+  font: 12px/1.55 "IBM Plex Mono", Consolas, monospace;
+}
+#ticket-dialog p { margin: -4px 0 11px; }
+.install-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+#manual-enroll { margin-top: 14px; }
+#manual-enroll summary { cursor: pointer; color: #245080; font-size: 13px; }
 .login { min-height: 100vh; display: grid; place-items: center; padding: 20px; background: radial-gradient(ellipse at top right, #203b5c, #101c30 72%); }
 .login-card { width: min(100%, 392px); padding: 29px; background: #fff; border-radius: 12px; box-shadow: 0 25px 75px #06132855; }
 .login-card .brand { margin-bottom: 25px; }

@@ -62,7 +62,7 @@ func Serve(ctx context.Context, cfg config.Runner) error {
 	if err != nil {
 		return err
 	}
-	if err := local.Ready(); err != nil {
+	if err := local.Ready(ctx); err != nil {
 		return err
 	}
 	log.Printf("DeviceAVG Runner %s connecting to %s", model.Version, cfg.HubURL)

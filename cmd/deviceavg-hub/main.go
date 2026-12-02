@@ -15,6 +15,8 @@ import (
 	"deviceavg/internal/hub"
 	"deviceavg/internal/local"
 	"deviceavg/internal/model"
+
+	"github.com/gin-gonic/gin"
 )
 
 func main() {
@@ -55,7 +57,12 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return hub.Serve(ctx, cfg)
+		if os.Getenv(gin.EnvGinMode) == "" {
+			gin.SetMode(gin.ReleaseMode)
+		}
+		return local.RunService(ctx, local.ComponentService("hub"), cfg.DataDir, func(ctx context.Context) error {
+			return hub.Serve(ctx, cfg)
+		})
 	}
 	if c.DataDir == "" {
 		dir, err := filepath.Abs(filepath.Join(filepath.Dir(*path), "hub-data"))
