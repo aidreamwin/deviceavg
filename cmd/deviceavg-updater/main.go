@@ -32,16 +32,19 @@ func run(args []string) error {
 	if len(args) > 0 && args[0] == "install" {
 		return install(ctx, args[1:])
 	}
-	if len(args) == 0 || args[0] != "serve" {
+	if len(args) == 0 || (args[0] != "serve" && args[0] != "hub-install-summary") {
 		return errors.New("usage: deviceavg-updater serve --config PATH")
 	}
-	flags := flag.NewFlagSet("deviceavg-updater serve", flag.ContinueOnError)
-	path := flags.String("config", "", "path to updater configuration")
+	flags := flag.NewFlagSet("deviceavg-updater "+args[0], flag.ContinueOnError)
+	path := flags.String("config", "", "path to configuration file")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 	if *path == "" || flags.NArg() != 0 {
 		return errors.New("--config is required")
+	}
+	if args[0] == "hub-install-summary" {
+		return updater.PrintHubInstallSummary(os.Stdout, *path)
 	}
 	cfg, err := config.Load[updater.Config](*path)
 	if err != nil {

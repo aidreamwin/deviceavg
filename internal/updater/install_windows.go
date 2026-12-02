@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,8 +27,6 @@ type WindowsInstall struct {
 	Hub                                    config.Hub
 	Runner                                 config.Runner
 }
-
-const adminTokenPending = ".admin-token-pending"
 
 func InstallWindows(ctx context.Context, input WindowsInstall) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
@@ -174,31 +171,11 @@ func installWindows(ctx context.Context, input WindowsInstall, base string) erro
 	if err := startService(start, component); err != nil {
 		return fmt.Errorf("%s: %w", component.Name, err)
 	}
-	fmt.Printf("DeviceAVG %s and updater are running. Configuration: %s\n", input.Role, componentConfig)
 	if input.Role == "hub" {
-		return printInitialAdminToken(os.Stdout, componentConfig)
+		return PrintHubInstallSummary(os.Stdout, componentConfig)
 	}
+	fmt.Printf("DeviceAVG %s and updater are running. Configuration: %s\n", input.Role, componentConfig)
 	return nil
-}
-
-func printInitialAdminToken(out io.Writer, configPath string) error {
-	pending := filepath.Join(filepath.Dir(configPath), adminTokenPending)
-	if _, err := os.Stat(pending); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	hub, err := config.Load[config.Hub](configPath)
-	if err != nil {
-		return err
-	}
-	if !model.ValidHash(hub.AdminToken) {
-		return fmt.Errorf("could not read admin_token from %s", configPath)
-	}
-	if _, err := fmt.Fprintf(out, "admin_token=%s\n", hub.AdminToken); err != nil {
-		return err
-	}
-	return os.Remove(pending)
 }
 
 func ensureDirectory(path string) error {

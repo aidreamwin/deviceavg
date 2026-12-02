@@ -319,14 +319,7 @@ chmod 0644 /etc/systemd/system/"$service".service /etc/systemd/system/deviceavg-
 systemctl daemon-reload
 systemctl enable --now "$updater_service.service" "$service.service"
 if [[ "$role" == hub ]]; then
-  printf 'Hub and updater started. Administrator token is stored in %s/config.json.\n' "$config_dir"
-  if [[ -f "$admin_token_pending" ]]; then
-    admin_token_pattern='"admin_token"[[:space:]]*:[[:space:]]*"([0-9a-f]{64})"'
-    [[ $(<"$config_dir/config.json") =~ $admin_token_pattern ]] ||
-      die "Could not read admin_token from $config_dir/config.json."
-    printf 'admin_token=%s\n' "${BASH_REMATCH[1]}"
-    rm -f -- "$admin_token_pending"
-  fi
+  "$stage/deviceavg-updater" hub-install-summary --config "$config_dir/config.json"
 else
   printf 'Runner and updater started. Check enrollment in the Hub console or with journalctl -u %s.\n' "$service"
 fi

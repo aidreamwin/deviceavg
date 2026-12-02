@@ -26,20 +26,23 @@ func TestInitialHubAdminToken(t *testing.T) {
 	}
 	// Retry configuration after an interrupted install.
 	writeConfig()
+	summary := "DeviceAVG Hub and updater are running.\n" +
+		"Open the Hub console at http://127.0.0.1:8080\n" +
+		"Sign in with the admin_token from " + configPath + "\n"
 	var terminal bytes.Buffer
-	if err := printInitialAdminToken(&terminal, configPath); err != nil {
+	if err := PrintHubInstallSummary(&terminal, configPath); err != nil {
 		t.Fatal(err)
 	}
-	if terminal.String() != "admin_token="+hub.AdminToken+"\n" {
-		t.Fatal("installer did not display the initial Hub admin token")
+	if terminal.String() != summary+"admin_token="+hub.AdminToken+"\n" {
+		t.Fatal("installer did not display the Hub address and initial admin token")
 	}
 
 	writeConfig()
 	terminal.Reset()
-	if err := printInitialAdminToken(&terminal, configPath); err != nil {
+	if err := PrintHubInstallSummary(&terminal, configPath); err != nil {
 		t.Fatal(err)
 	}
-	if terminal.Len() != 0 {
-		t.Fatal("installer displayed the token again")
+	if terminal.String() != summary {
+		t.Fatal("rerun did not display the Hub address without reprinting the token")
 	}
 }
