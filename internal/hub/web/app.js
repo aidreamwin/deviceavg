@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const nav = [...document.querySelectorAll("[data-page]")];
 const state = {
   active: false, page: "devices", runners: [], runnerId: "", testId: "", history: [],
-  jobId: "", jobs: [], older: [], more: false, refreshing: false,
+  jobId: "", toolId: "", toolPending: false, jobs: [], older: [], more: false, refreshing: false,
 };
 const names = {
   online: "在线", offline: "离线", queued: "排队中", running: "执行中", succeeded: "成功", failed: "失败",
@@ -12,6 +12,11 @@ const names = {
   unavailable: "更新器暂不可用", available: "有新版本",
 };
 const byId = (id) => state.runners.find((runner) => runner.id === id);
+const toolLabels = new Map([
+  ["bash", "Bash"], ["powershell", "PowerShell"], ["list_files", "列出目录"],
+  ["read_file", "读取文件"], ["write_file", "写入文件"],
+]);
+const isShellTool = (name) => name === "bash" || name === "powershell";
 const runnerName = (id) => byId(id)?.name || id || "等待分配";
 const date = (ms) => new Date(ms).toLocaleString("zh-CN", { hour12: false });
 const time = (ms) => new Date(ms).toLocaleTimeString("zh-CN", { hour12: false });
@@ -137,10 +142,13 @@ function selectRunner(id) {
   if (state.runnerId !== id) {
     state.runnerId = id;
     state.testId = "";
+    state.toolId = "";
     state.history = [];
     $("action").replaceChildren();
     $("mode").value = "pool";
     $("test-result").hidden = true;
+    $("tool-form").reset();
+    $("tool-result").hidden = true;
   }
   renderRunners();
   renderDevice();
@@ -198,6 +206,31 @@ function renderDevice() {
     if (runner.actions.some((action) => action.id === selected)) actions.value = selected;
   }
   poolInfo();
+  renderToolForm(runner);
+}
+
+function renderToolForm(runner) {
+  const tools = (runner.tools || []).filter((tool) => toolLabels.has(tool));
+  const select = $("tool-name");
+  if (select.options.length !== tools.length || tools.some((tool, index) => select.options[index]?.value !== tool)) {
+    const selected = select.value;
+    select.replaceChildren(...tools.map((tool) => new Option(toolLabels.get(tool), tool)));
+    if (tools.includes(selected)) select.value = selected;
+  }
+  $("no-tools").hidden = tools.length > 0;
+  $("tool-form").hidden = tools.length === 0;
+  $("run-tool").disabled = state.toolPending || !runner.online || tools.length === 0;
+  renderToolFields();
+}
+
+function renderToolFields() {
+  const name = $("tool-name").value;
+  const shell = isShellTool(name);
+  $("tool-script-field").hidden = !shell;
+  $("tool-path-field").hidden = shell;
+  $("tool-content-field").hidden = name !== "write_file";
+  $("tool-script").required = shell;
+  $("tool-path").required = name === "read_file" || name === "write_file";
 }
 
 async function showHistory(id) {
@@ -275,6 +308,7 @@ function drawChart() {
 }
 
 const jobLabel = (job) => job.kind === "update" ? `更新至 ${job.target}` :
+  job.kind === "tool" ? (toolLabels.get(job.action) || job.action) :
   (byId(job.reference_id)?.actions.find((action) => action.id === job.action)?.label || job.action);
 
 function renderJobs() {
@@ -327,6 +361,12 @@ async function refreshJob(id, view) {
     $("test-output").textContent = output;
     $("test-output").hidden = !result;
   }
+  if (view === "tool" && state.page === "devices" && state.toolId === id) {
+    $("tool-result").hidden = false;
+    $("tool-status").replaceChildren(badge(job.status));
+    $("tool-output").textContent = output;
+    $("tool-output").hidden = !result;
+  }
 }
 
 function renderUpdates(hub) {
@@ -374,6 +414,7 @@ async function refresh() {
       await Promise.all([
         state.runnerId ? showHistory(state.runnerId) : null,
         state.testId ? refreshJob(state.testId, "test") : null,
+        state.toolId ? refreshJob(state.toolId, "tool") : null,
       ]);
     } else if (state.page === "jobs") {
       await Promise.all([listJobs(), state.jobId ? refreshJob(state.jobId, "job") : null]);
@@ -540,6 +581,31 @@ $("ticket-dialog").addEventListener("close", () => {
 $("search").addEventListener("input", renderRunners);
 $("mode").addEventListener("change", poolInfo);
 $("action").addEventListener("change", poolInfo);
+$("tool-name").addEventListener("change", renderToolFields);
+$("tool-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const runner = byId(state.runnerId);
+  const name = $("tool-name").value;
+  if (state.toolPending || !runner?.online || !runner.tools?.includes(name)) return;
+  const input = isShellTool(name) ? { script: $("tool-script").value } : { path: $("tool-path").value };
+  if (name === "write_file") input.content = $("tool-content").value;
+  state.toolPending = true;
+  $("run-tool").disabled = true;
+  try {
+    const job = await api(`/runners/${runner.id}/tools/${name}`, input);
+    if (state.runnerId === runner.id && state.page === "devices") {
+      state.toolId = job.id;
+      await refreshJob(job.id, "tool");
+    }
+    notice("工具任务已进入队列。");
+  } catch (error) {
+    report(error);
+  } finally {
+    state.toolPending = false;
+    const selected = byId(state.runnerId);
+    if (selected) renderToolForm(selected);
+  }
+});
 $("test-form").addEventListener("submit", (event) => submit(event, async () => {
   const runner = state.runnerId;
   try {

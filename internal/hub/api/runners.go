@@ -32,6 +32,7 @@ func (h handlers) sync(c *gin.Context) {
 		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	input.Tools = model.ParseTools(c.GetHeader(model.ToolHeader))
 	reply, err := h.store.Sync(c.Request.Context(), token, input)
 	respond(c, http.StatusOK, reply, err)
 }

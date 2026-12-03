@@ -34,6 +34,8 @@ func respond(c *gin.Context, status int, data any, err error) {
 		fail(c, http.StatusUnauthorized, err.Error())
 	case errors.Is(err, store.ErrNotFound):
 		fail(c, http.StatusNotFound, "resource not found")
+	case errors.Is(err, store.ErrInvalidTool):
+		fail(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, store.ErrConflict):
 		fail(c, http.StatusConflict, err.Error())
 	default:

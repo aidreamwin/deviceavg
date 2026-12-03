@@ -35,7 +35,7 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if err := initialize(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize database: %w", err)
 	}
@@ -43,6 +43,32 @@ func Open(dir string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+func initialize(db *sql.DB) error {
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, migration := range []struct{ table, column, statement string }{
+		{"runners", "tools", "ALTER TABLE runners ADD COLUMN tools BLOB NOT NULL DEFAULT '[]'"},
+		{"jobs", "tool_input", "ALTER TABLE jobs ADD COLUMN tool_input BLOB"},
+	} {
+		var found int
+		if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info(?) WHERE name = ?", migration.table, migration.column).Scan(&found); err != nil {
+			return err
+		}
+		if found == 0 {
+			if _, err := tx.Exec(migration.statement); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
 
 const schema = `
 PRAGMA busy_timeout = 5000;
@@ -58,6 +84,7 @@ CREATE TABLE IF NOT EXISTS runners (
 	seen_at INTEGER NOT NULL DEFAULT 0,
 	ready INTEGER NOT NULL DEFAULT 0,
 	actions BLOB NOT NULL DEFAULT '[]',
+	tools BLOB NOT NULL DEFAULT '[]',
 	update_state BLOB NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS tickets (
@@ -89,6 +116,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 	created_at INTEGER NOT NULL,
 	started_at INTEGER NOT NULL DEFAULT 0,
 	finished_at INTEGER NOT NULL DEFAULT 0,
+	tool_input BLOB,
 	result BLOB
 );
 CREATE UNIQUE INDEX IF NOT EXISTS jobs_active_machine ON jobs(machine) WHERE status = 'running';
@@ -212,13 +240,17 @@ func saveSync(ctx context.Context, tx *sql.Tx, id string, now int64, input model
 	if err != nil {
 		return err
 	}
+	tools, err := json.Marshal(input.Tools)
+	if err != nil {
+		return err
+	}
 	update, err := json.Marshal(input.Update)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE runners SET machine = ?, name = ?, platform = ?, version = ?,
-		seen_at = ?, ready = ?, actions = ?, update_state = ? WHERE id = ?`,
-		input.Machine, input.Name, platform, input.Version, now, input.Ready, actions, update, id)
+		seen_at = ?, ready = ?, actions = ?, tools = ?, update_state = ? WHERE id = ?`,
+		input.Machine, input.Name, platform, input.Version, now, input.Ready, actions, tools, update, id)
 	if err != nil || input.Sample == nil {
 		return err
 	}
@@ -235,7 +267,7 @@ func saveSync(ctx context.Context, tx *sql.Tx, id string, now int64, input model
 	return err
 }
 
-const runnerSelect = `SELECT r.id, r.machine, r.name, r.platform, r.version, r.seen_at, r.ready, r.actions, r.update_state,
+const runnerSelect = `SELECT r.id, r.machine, r.name, r.platform, r.version, r.seen_at, r.ready, r.actions, r.tools, r.update_state,
 	(SELECT data FROM samples WHERE runner_id = r.id ORDER BY at DESC LIMIT 1),
 	EXISTS(SELECT 1 FROM jobs j WHERE j.machine = r.machine AND j.status = 'running'),
 	EXISTS(SELECT 1 FROM jobs j WHERE j.runner_id = r.id AND j.kind = 'update' AND j.status IN ('queued', 'running'))
@@ -247,10 +279,10 @@ type scanner interface {
 
 func scanRunner(row scanner) (model.Runner, error) {
 	var r model.Runner
-	var platform, actions, update, sample []byte
+	var platform, actions, tools, update, sample []byte
 	var ready, occupied bool
 	err := row.Scan(&r.ID, &r.Machine, &r.Name, &platform, &r.Version, &r.SeenAt, &ready,
-		&actions, &update, &sample, &occupied, &r.UpdateQueued)
+		&actions, &tools, &update, &sample, &occupied, &r.UpdateQueued)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -258,7 +290,7 @@ func scanRunner(row scanner) (model.Runner, error) {
 		return r, err
 	}
 	if err := errors.Join(json.Unmarshal(platform, &r.Platform), json.Unmarshal(actions, &r.Actions),
-		json.Unmarshal(update, &r.Update)); err != nil {
+		json.Unmarshal(tools, &r.Tools), json.Unmarshal(update, &r.Update)); err != nil {
 		return r, err
 	}
 	if sample != nil {

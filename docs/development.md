@@ -84,6 +84,12 @@ Hub 持久化任务和实际分配的设备。Runner 领取任务后先写本机
 - 其他驱动可配置 `percent` 读取 0–100 的标量，或者使用 `counters`。后者以 `path`、`total_path` 指定同单位的忙碌计数和总计数，并按采样间差值计算。Windows 可配置同样的文件采集源。
 - 不可读取的指标显示为缺失。各 NPU 采集项通过 API 返回，控制台曲线显示其中的最高值。Hub 默认保留最近 24 小时的指标。
 
+### 使用内置工具
+
+升级 Hub 与 Runner 后，在「设备总览」选中设备并使用「设备工具」。Runner 会自动上报可用工具。Linux 使用 Bash，Windows 使用系统自带的 PowerShell。两种平台都支持列目录、读文件和写文件。
+
+工作目录为 Runner 数据目录下的 `workspace`，首次使用时自动创建。文件工具接受相对路径。Shell 从该目录启动，并以 Runner 服务账号的权限执行。工具任务记录在「任务记录」，也可通过 HTTP API 或 MCP 调用。[调用说明](api.md#runner-工具)
+
 ## GitHub Actions 发布
 
 推送 `main` 后，GitHub Actions 通过测试后更新 `latest` 预发行版。构建版本包含 Actions 运行编号、尝试次数和提交短哈希。推送 `vX.Y.Z` 标签后，Actions 创建对应的正式 Release。Hub 控制台生成与自身渠道一致的 Runner 安装命令，更新器也会跟随安装时的渠道。[发布工作流](../.github/workflows/release.yml)

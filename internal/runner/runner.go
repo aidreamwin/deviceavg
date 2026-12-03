@@ -37,6 +37,7 @@ type agent struct {
 	client   *http.Client
 	actions  []model.Action
 	commands map[string]command
+	tools    runnerTools
 	platform model.Platform
 	machine  string
 	updater  *updateclient.Client
@@ -144,7 +145,7 @@ func open(cfg config.Runner) (*agent, error) {
 		return nil, err
 	}
 	a := &agent{config: cfg, path: filepath.Join(cfg.DataDir, "runner.json"), client: client, actions: actions,
-		commands: commands, updater: updateclient.New(cfg.UpdateSocket)}
+		commands: commands, tools: discoverTools(cfg.DataDir), updater: updateclient.New(cfg.UpdateSocket)}
 	err = local.ReadJSON(a.path, &a.state)
 	if errors.Is(err, os.ErrNotExist) {
 		if cfg.EnrollmentToken == "" {
@@ -163,7 +164,7 @@ func open(cfg config.Runner) (*agent, error) {
 		return nil, errors.New("provide a one-time enrollment token before starting Runner")
 	}
 	a.platform, a.machine = telemetry.Identity(cfg, a.state.ID)
-	if a.state.Active != nil && a.state.Active.Kind == model.Command && a.state.Result == nil {
+	if a.state.Active != nil && a.state.Active.Kind != model.Upgrade && a.state.Result == nil {
 		if err := a.complete(failed(a.state.Active.ID, "Runner restarted before the command result was recorded")); err != nil {
 			return nil, err
 		}
@@ -213,7 +214,8 @@ func (a *agent) poll(ctx context.Context) (networkErr, fatal error) {
 		Ready: (a.state.Active == nil || a.state.Result != nil) && status.Status != "applying",
 	}
 	var reply model.SyncReply
-	if err := transport.Do(ctx, a.client, http.MethodPost, a.config.HubURL+"/api/v1/runner/sync", a.state.Secret, input, &reply); err != nil {
+	headers := http.Header{model.ToolHeader: {strings.Join(a.tools.names, ",")}}
+	if err := transport.Do(ctx, a.client, http.MethodPost, a.config.HubURL+"/api/v1/runner/sync", a.state.Secret, input, &reply, headers); err != nil {
 		return err, nil
 	}
 	if a.state.Result != nil && reply.Ack != a.state.Result.ID {
@@ -228,6 +230,11 @@ func (a *agent) poll(ctx context.Context) (networkErr, fatal error) {
 	}
 	next := a.state
 	next.Active, next.Result = reply.Job, nil
+	if reply.Job != nil && reply.Job.Kind == model.Tool {
+		active := *reply.Job
+		active.ToolInput = nil
+		next.Active = &active
+	}
 	if err := a.save(next); err != nil {
 		return nil, err
 	}
@@ -238,6 +245,12 @@ func (a *agent) poll(ctx context.Context) (networkErr, fatal error) {
 }
 
 func (a *agent) start(ctx context.Context, job model.Job) error {
+	if job.Kind == model.Tool {
+		done := make(chan model.Result, 1)
+		a.running = done
+		go func() { done <- a.tools.run(ctx, job) }()
+		return nil
+	}
 	if job.Kind != model.Command {
 		return a.complete(failed(job.ID, "unsupported job type"))
 	}

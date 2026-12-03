@@ -72,12 +72,16 @@ func runCommand(ctx context.Context, job model.Job, cmdSpec command) model.Resul
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cmdSpec.Executable, cmdSpec.Args...)
 	cmd.Dir = filepath.Dir(cmdSpec.Executable)
+	return executeCommand(ctx, job.ID, cmd)
+}
+
+func executeCommand(ctx context.Context, id string, cmd *exec.Cmd) model.Result {
 	cmd.WaitDelay = 2 * time.Second
 	prepareCommand(cmd)
 	output := &limitedOutput{}
 	cmd.Stdout, cmd.Stderr = output, output
-	err = cmd.Run()
-	result := model.Result{ID: job.ID, Success: err == nil, Output: strings.ToValidUTF8(output.buffer.String(), "\ufffd"),
+	err := cmd.Run()
+	result := model.Result{ID: id, Success: err == nil, Output: strings.ToValidUTF8(output.buffer.String(), "\ufffd"),
 		Truncated: output.truncated, ExitCode: cmd.ProcessState.ExitCode()}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		result.Success, result.Error = false, "command timed out"

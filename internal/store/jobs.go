@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,16 +17,23 @@ import (
 const jobFields = `id, kind, mode, reference_id, runner_id, pool, action, revision, match_key, machine,
 	target, status, created_at, started_at, finished_at`
 
+var ErrInvalidTool = errors.New("invalid tool request")
+
 func scanJob(row scanner) (*model.Job, error) {
 	var job model.Job
-	var data []byte
+	var input, data []byte
 	err := row.Scan(&job.ID, &job.Kind, &job.Mode, &job.Reference, &job.RunnerID, &job.Pool, &job.Action,
-		&job.Revision, &job.MatchKey, &job.Machine, &job.Target, &job.Status, &job.Created, &job.Started, &job.Finished, &data)
+		&job.Revision, &job.MatchKey, &job.Machine, &job.Target, &job.Status, &job.Created, &job.Started, &job.Finished, &input, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if input != nil {
+		if err := json.Unmarshal(input, &job.ToolInput); err != nil {
+			return nil, err
+		}
 	}
 	if data != nil {
 		if err := json.Unmarshal(data, &job.Result); err != nil {
@@ -36,11 +44,11 @@ func scanJob(row scanner) (*model.Job, error) {
 }
 
 func (s *Store) Job(ctx context.Context, id string) (*model.Job, error) {
-	return scanJob(s.db.QueryRowContext(ctx, "SELECT "+jobFields+", result FROM jobs WHERE id = ?", id))
+	return scanJob(s.db.QueryRowContext(ctx, "SELECT "+jobFields+", NULL, result FROM jobs WHERE id = ?", id))
 }
 
 func (s *Store) Jobs(ctx context.Context, limit int, before, status string) ([]*model.Job, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobFields+`, NULL FROM jobs
+	rows, err := s.db.QueryContext(ctx, `SELECT `+jobFields+`, NULL, NULL FROM jobs
 		WHERE (? = '' OR status = ?) AND (? = '' OR seq < (SELECT seq FROM jobs WHERE id = ?))
 		ORDER BY seq DESC LIMIT ?`, status, status, before, before, limit)
 	if err != nil {
@@ -59,6 +67,24 @@ func (s *Store) Jobs(ctx context.Context, limit int, before, status string) ([]*
 }
 
 func (s *Store) AddJob(ctx context.Context, runnerID, kind, mode, actionID, target string) (*model.Job, error) {
+	return s.addJob(ctx, runnerID, kind, mode, actionID, target, nil)
+}
+
+func (s *Store) AddToolJob(ctx context.Context, runnerID, name string, input model.ToolInput) (*model.Job, error) {
+	if !model.ValidID(runnerID) {
+		return nil, fmt.Errorf("%w: invalid runner id", ErrInvalidTool)
+	}
+	if err := input.Validate(name); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidTool, err)
+	}
+	data, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	return s.addJob(ctx, runnerID, model.Tool, model.Direct, name, "", data)
+}
+
+func (s *Store) addJob(ctx context.Context, runnerID, kind, mode, actionID, target string, input []byte) (*model.Job, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -101,13 +127,17 @@ func (s *Store) AddJob(ctx context.Context, runnerID, kind, mode, actionID, targ
 		if pending {
 			return nil, fmt.Errorf("%w: runner already has an update queued or running", ErrConflict)
 		}
+	case model.Tool:
+		if !runner.Online || !slices.Contains(runner.Tools, actionID) {
+			return nil, fmt.Errorf("%w: selected Runner is offline or does not offer that tool", ErrConflict)
+		}
 	default:
 		return nil, ErrConflict
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO jobs(id, kind, mode, reference_id, runner_id, pool, action,
-		revision, match_key, target, status, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		revision, match_key, target, status, created_at, tool_input) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		job.ID, job.Kind, job.Mode, job.Reference, job.RunnerID, job.Pool, job.Action,
-		job.Revision, job.MatchKey, job.Target, job.Status, job.Created)
+		job.Revision, job.MatchKey, job.Target, job.Status, job.Created, input)
 	if err != nil {
 		return nil, err
 	}
@@ -131,15 +161,18 @@ func finish(ctx context.Context, tx *sql.Tx, runnerID string, now int64, result 
 	if result.Success {
 		status = model.Succeeded
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE jobs SET status = ?, finished_at = ?, result = ? WHERE id = ?",
+	_, err = tx.ExecContext(ctx, "UPDATE jobs SET status = ?, finished_at = ?, result = ?, tool_input = NULL WHERE id = ?",
 		status, now, data, result.ID)
 	return err
 }
 
 func claim(ctx context.Context, tx *sql.Tx, id string, now int64, input model.Sync) (*model.Job, error) {
-	job, err := scanJob(tx.QueryRowContext(ctx, `SELECT `+jobFields+`, NULL FROM jobs WHERE machine = ? AND status = 'running'`, input.Machine))
+	job, err := scanJob(tx.QueryRowContext(ctx, `SELECT `+jobFields+`, tool_input, NULL FROM jobs WHERE machine = ? AND status = 'running'`, input.Machine))
 	if err == nil {
 		if job.RunnerID == id {
+			if job.Kind == model.Tool && !slices.Contains(input.Tools, job.Action) {
+				return nil, finish(ctx, tx, id, now, model.Result{ID: job.ID, ExitCode: -1, Error: "Runner tool is no longer available"})
+			}
 			return job, nil
 		}
 		return nil, nil
@@ -149,7 +182,15 @@ func claim(ctx context.Context, tx *sql.Tx, id string, now int64, input model.Sy
 	}
 
 	args := []any{id}
-	predicate := "(mode = 'direct' AND runner_id = ?)"
+	predicate := "(mode = 'direct' AND kind != 'tool' AND runner_id = ?)"
+	if len(input.Tools) > 0 {
+		params := strings.TrimSuffix(strings.Repeat("?,", len(input.Tools)), ",")
+		predicate += " OR (mode = 'direct' AND kind = 'tool' AND runner_id = ? AND action IN (" + params + "))"
+		args = append(args, id)
+		for _, name := range input.Tools {
+			args = append(args, name)
+		}
+	}
 	if input.Platform.CanPool() && len(input.Actions) > 0 {
 		params := strings.TrimSuffix(strings.Repeat("?,", len(input.Actions)), ",")
 		predicate += " OR (mode = 'pool' AND match_key IN (" + params + "))"
@@ -157,7 +198,7 @@ func claim(ctx context.Context, tx *sql.Tx, id string, now int64, input model.Sy
 			args = append(args, input.Platform.MatchKey(action.ID, action.Revision))
 		}
 	}
-	job, err = scanJob(tx.QueryRowContext(ctx, "SELECT "+jobFields+", NULL FROM jobs WHERE status = 'queued' AND ("+predicate+") ORDER BY seq LIMIT 1", args...))
+	job, err = scanJob(tx.QueryRowContext(ctx, "SELECT "+jobFields+", tool_input, NULL FROM jobs WHERE status = 'queued' AND ("+predicate+") ORDER BY seq LIMIT 1", args...))
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}

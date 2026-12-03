@@ -135,6 +135,18 @@ canvas { display: block; width: 100%; height: 100%; }
 label { display: block; color: #344760; font-weight: 650; font-size: 13px; }
 .form-stack label:not(:first-child) { margin-top: 4px; }
 .form-stack .primary { margin-top: 4px; }
+.tool-panel { grid-column: 1 / -1; }
+.tool-field { display: grid; gap: 7px; }
+.tool-field textarea {
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  color: inherit;
+  font-family: ui-monospace, monospace;
+  resize: vertical;
+}
 .test-result { padding: 12px 17px 15px; border-top: 1px solid var(--line); }
 .result-heading { display: flex; gap: 6px; justify-content: space-between; align-items: center; margin-bottom: 4px; }
 pre { margin: 9px 0 0; padding: 12px; border-radius: 6px; background: #15243a; color: #d4e8ff; overflow: auto; max-height: 270px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.55 "IBM Plex Mono", Consolas, monospace; }

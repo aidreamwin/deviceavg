@@ -94,6 +94,7 @@ type Runner struct {
 	Online       bool     `json:"online"`
 	Busy         bool     `json:"busy"`
 	Actions      []Action `json:"actions"`
+	Tools        []string `json:"tools,omitempty"`
 	Metrics      *Sample  `json:"metrics"`
 	Update       Update   `json:"update"`
 	UpdateQueued bool     `json:"update_queued"`
@@ -111,6 +112,7 @@ func (r Runner) Action(id string) (Action, bool) {
 const (
 	Command = "command"
 	Upgrade = "update"
+	Tool    = "tool"
 	Direct  = "direct"
 	Pool    = "pool"
 
@@ -121,22 +123,23 @@ const (
 )
 
 type Job struct {
-	ID        string  `json:"id"`
-	Kind      string  `json:"kind"`
-	Mode      string  `json:"mode"`
-	Reference string  `json:"reference_id"`
-	RunnerID  string  `json:"runner_id,omitempty"`
-	Pool      string  `json:"pool,omitempty"`
-	Action    string  `json:"action,omitempty"`
-	Revision  string  `json:"revision,omitempty"`
-	MatchKey  string  `json:"compatibility_key,omitempty"`
-	Machine   string  `json:"-"`
-	Target    string  `json:"target,omitempty"`
-	Status    string  `json:"status"`
-	Created   int64   `json:"created_at"`
-	Started   int64   `json:"started_at,omitempty"`
-	Finished  int64   `json:"finished_at,omitempty"`
-	Result    *Result `json:"result,omitempty"`
+	ID        string     `json:"id"`
+	Kind      string     `json:"kind"`
+	Mode      string     `json:"mode"`
+	Reference string     `json:"reference_id"`
+	RunnerID  string     `json:"runner_id,omitempty"`
+	Pool      string     `json:"pool,omitempty"`
+	Action    string     `json:"action,omitempty"`
+	Revision  string     `json:"revision,omitempty"`
+	MatchKey  string     `json:"compatibility_key,omitempty"`
+	Machine   string     `json:"-"`
+	Target    string     `json:"target,omitempty"`
+	Status    string     `json:"status"`
+	Created   int64      `json:"created_at"`
+	Started   int64      `json:"started_at,omitempty"`
+	Finished  int64      `json:"finished_at,omitempty"`
+	Result    *Result    `json:"result,omitempty"`
+	ToolInput *ToolInput `json:"tool_input,omitempty"`
 }
 
 type Result struct {
@@ -160,6 +163,7 @@ type Sync struct {
 	Machine  string   `json:"machine"`
 	Version  string   `json:"version"`
 	Actions  []Action `json:"actions"`
+	Tools    []string `json:"-"`
 	Sample   *Sample  `json:"sample,omitempty"`
 	Update   Update   `json:"update"`
 	Ready    bool     `json:"ready"`

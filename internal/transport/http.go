@@ -63,7 +63,7 @@ func NewClient() *http.Client {
 	}
 }
 
-func Do(ctx context.Context, client *http.Client, method, target, token string, input, output any) error {
+func Do(ctx context.Context, client *http.Client, method, target, token string, input, output any, headers ...http.Header) error {
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -75,6 +75,13 @@ func Do(ctx context.Context, client *http.Client, method, target, token string, 
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return err
+	}
+	for _, header := range headers {
+		for name, values := range header {
+			for _, value := range values {
+				req.Header.Add(name, value)
+			}
+		}
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)

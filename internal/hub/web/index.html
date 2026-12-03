@@ -87,6 +87,31 @@
                 <pre id="test-output" hidden></pre>
               </div>
             </div>
+            <div class="panel tool-panel">
+              <div class="panel-heading"><h2>设备工具</h2></div>
+              <p id="no-tools" class="empty">当前 Runner 尚未报告可用工具。</p>
+              <form id="tool-form" class="form-stack" hidden>
+                <label for="tool-name">工具</label>
+                <select id="tool-name" required></select>
+                <div id="tool-script-field" class="tool-field" hidden>
+                  <label for="tool-script">命令</label>
+                  <textarea id="tool-script" rows="4" placeholder="pwd" spellcheck="false"></textarea>
+                </div>
+                <div id="tool-path-field" class="tool-field" hidden>
+                  <label for="tool-path">工作目录内的路径</label>
+                  <input id="tool-path" maxlength="1024" placeholder="." spellcheck="false">
+                </div>
+                <div id="tool-content-field" class="tool-field" hidden>
+                  <label for="tool-content">文件内容</label>
+                  <textarea id="tool-content" rows="5" spellcheck="false"></textarea>
+                </div>
+                <button id="run-tool" class="primary" type="submit">执行工具</button>
+              </form>
+              <div id="tool-result" class="test-result" hidden>
+                <div class="result-heading"><h3>最近执行</h3><span id="tool-status"></span></div>
+                <pre id="tool-output" hidden></pre>
+              </div>
+            </div>
           </div>
         </section>
 

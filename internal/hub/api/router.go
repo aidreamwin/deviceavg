@@ -51,6 +51,7 @@ func NewRouter(cfg config.Hub, database *store.Store, updater *updateclient.Clie
 
 	auth := adminAuth{token: cfg.AdminToken, secureCookie: cfg.SecureCookie}
 	h := handlers{store: database, updater: updater}
+	engine.Any("/mcp", gin.WrapH(h.mcpHandler(auth)))
 	v1 := engine.Group("/api/v1")
 	v1.POST("/login", middleware.RequireBrowserRequest, auth.login)
 
@@ -70,6 +71,7 @@ func NewRouter(cfg config.Hub, database *store.Store, updater *updateclient.Clie
 	getAndHead(runners, "", h.runners)
 	getAndHead(runners, "/:id/metrics", h.history)
 	runners.POST("/:id/update", h.applyRunner)
+	runners.POST("/:id/tools/:tool", h.runTool)
 
 	jobs := admin.Group("/jobs")
 	getAndHead(jobs, "", h.jobs)
