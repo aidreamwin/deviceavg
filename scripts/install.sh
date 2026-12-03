@@ -316,8 +316,14 @@ WantedBy=multi-user.target
 EOF
 
 chmod 0644 /etc/systemd/system/"$service".service /etc/systemd/system/deviceavg-updater@.service
-systemctl daemon-reload
-systemctl enable --now "$updater_service.service" "$service.service"
+systemctl daemon-reload || die "Could not reload systemd units."
+systemctl enable "$updater_service.service" "$service.service" || die "Could not enable DeviceAVG services."
+for unit in "$updater_service.service" "$service.service"; do
+  if ! systemctl start "$unit" || ! systemctl is-active --quiet "$unit"; then
+    systemctl --no-pager --full status "$unit" >&2 || true
+    die "Could not start $unit. Run sudo journalctl -u $unit -n 60 --no-pager to see why."
+  fi
+done
 if [[ "$role" == hub ]]; then
   "$stage/deviceavg-updater" hub-install-summary --config "$config_dir/config.json"
 else
